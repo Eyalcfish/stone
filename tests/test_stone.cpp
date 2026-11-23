@@ -400,6 +400,43 @@ TEST_CASE("Stone_Caching_SharedSubexpression") {
 	}
 }
 
+TEST_CASE("Stone_AVX2_LUT6_Parity_All64Inputs") {
+	std::string path = "test_avx2_lut6.stb";
+	TempFileRemover remover(path);
+
+	// 6 inputs, 2 outputs, LUT-6 with multi-layer shared DAG and arbitrary 64-bit TTs
+	StbBuilder builder(6, 2, 6);
+	const uint64_t tt0 = 0xDEADBEEFCAFEBABEULL;
+	const uint64_t tt1 = 0x123456789ABCDEF0ULL;
+	const uint64_t tt2 = 0xF0E1D2C3B4A59687ULL;
+	const uint64_t tt3 = 0x55AA33CC0F0FF0F0ULL;
+	builder.addGate(tt0, {0, 1, 2, 3, 4, 5}); // id 6
+	builder.addGate(tt1, {5, 4, 3, 2, 1, 0}); // id 7
+	builder.addGate(tt2, {6, 7, 0, 1, 2, 3}); // id 8 (Output 0)
+	builder.addGate(tt3, {7, 6, 5, 4, 3, 2}); // id 9 (Output 1)
+	builder.writeToTempFile(path);
+
+	Stone stone(path);
+
+	// Exhaustively test all 64 6-bit input combinations via inference_batch_avx2
+	std::vector<uint8_t> in_batch(64 * 6);
+	std::vector<uint8_t> out_batch(64 * 2);
+	for (int m = 0; m < 64; ++m) {
+		for (int b = 0; b < 6; ++b) {
+			in_batch[m * 6 + b] = static_cast<uint8_t>((m >> b) & 1);
+		}
+	}
+	stone.inference_batch_avx2(in_batch.data(), 64, out_batch.data());
+
+	for (int m = 0; m < 64; ++m) {
+		std::vector<bool> in_b(6);
+		for (int b = 0; b < 6; ++b) in_b[b] = ((m >> b) & 1) != 0;
+		std::vector<bool> ref = stone.inference(in_b);
+		ASSERT_EQ(out_batch[m * 2 + 0] != 0, ref[0]);
+		ASSERT_EQ(out_batch[m * 2 + 1] != 0, ref[1]);
+	}
+}
+
 TEST_CASE("Stone_Caching_ResetBetweenInferences") {
 	// Ensure that cache state is completely reset between subsequent inference() calls
 	std::string path = "test_caching_reset.stb";

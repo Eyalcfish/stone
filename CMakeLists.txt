@@ -5,9 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-	add_compile_options(/W4 /O2)
+	add_compile_options(/W4 /O2 /arch:AVX2)
 else()
-	add_compile_options(-Wall -Wextra -Wno-ignored-attributes -O3)
+	add_compile_options(-Wall -Wextra -Wno-ignored-attributes -O3 -mavx2)
 endif()
 
 # Core Library

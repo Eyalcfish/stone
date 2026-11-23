@@ -125,6 +125,27 @@ std::vector<bool> Stone::initInference() {
 	this->cacheStack.clear();
 	std::unordered_map<uint64_t, uint64_t>().swap(this->cacheTransMap); // completely frees the map by keeping it out of context
 
+	// Precompute exact stack bounds for zero-allocation AVX2 inference
+	size_t curCache = this->stbHeader.amountOfInputs + 2;
+	size_t curVal = 0;
+	size_t peakVal = this->stbHeader.amountOfOutputs;
+	for (size_t pc = 0; pc < this->lutStack.size(); pc++) {
+		if (this->lutStack[pc] == 0) {
+			pc++;
+			curVal++;
+			if (curVal > peakVal) peakVal = curVal;
+		} else {
+			curVal = curVal - this->stbHeader.LUTK + 1;
+			curCache++;
+		}
+	}
+	this->maxCacheStackSize = curCache;
+	this->maxValueStackDepth = peakVal;
+#if defined(__AVX2__)
+	this->avxCacheStack.resize(this->maxCacheStackSize);
+	this->avxValueStack.resize(this->maxValueStackDepth);
+#endif
+
 	return output;
 };
 
@@ -165,4 +186,106 @@ std::vector<bool> Stone::inference(std::vector<bool> &input) {
 	}
 
 	return output;
+}
+
+void Stone::inference_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32) {
+#if defined(__AVX2__)
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t nOut = this->stbHeader.amountOfOutputs;
+	const uint8_t K = this->stbHeader.LUTK;
+
+	__m256i* cachePtr = this->avxCacheStack.data();
+	__m256i* valPtr = this->avxValueStack.data();
+
+	const __m256i ones = _mm256_set1_epi8(1);
+	for (uint32_t i = 0; i < nIn; ++i) {
+		cachePtr[i] = _mm256_and_si256(
+			_mm256_loadu_si256(reinterpret_cast<const __m256i*>(inputs_32 + static_cast<size_t>(i) * 32)),
+			ones
+		);
+	}
+	cachePtr[nIn] = _mm256_setzero_si256();
+	cachePtr[nIn + 1] = ones;
+
+	size_t cacheSp = static_cast<size_t>(nIn) + 2;
+	size_t valSp = 0;
+	const uint64_t* stackData = this->lutStack.data();
+	const size_t stackSize = this->lutStack.size();
+
+	if (K == 6) {
+		for (size_t pc = 0; pc < stackSize; ++pc) {
+			const uint64_t opcode = stackData[pc];
+			if (opcode == 0) {
+				const uint64_t cacheIdx = stackData[++pc];
+				valPtr[valSp++] = cachePtr[cacheIdx];
+			} else {
+				const size_t base = valSp - 6;
+				const __m256i res = calcTT6_avx2_32(
+					valPtr[base + 0], valPtr[base + 1], valPtr[base + 2],
+					valPtr[base + 3], valPtr[base + 4], valPtr[base + 5],
+					opcode
+				);
+				valPtr[base] = res;
+				valSp = base + 1;
+				cachePtr[cacheSp++] = res;
+			}
+		}
+	} else {
+		for (size_t pc = 0; pc < stackSize; ++pc) {
+			const uint64_t opcode = stackData[pc];
+			if (opcode == 0) {
+				const uint64_t cacheIdx = stackData[++pc];
+				valPtr[valSp++] = cachePtr[cacheIdx];
+			} else {
+				const size_t base = valSp - K;
+				const __m256i res = calcTTK_avx2_32(valPtr + base, K, opcode);
+				valPtr[base] = res;
+				valSp = base + 1;
+				cachePtr[cacheSp++] = res;
+			}
+		}
+	}
+
+	for (uint32_t i = 0; i < nOut; ++i) {
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(outputs_32 + static_cast<size_t>(i) * 32), valPtr[i]);
+	}
+#else
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t nOut = this->stbHeader.amountOfOutputs;
+	std::vector<bool> in_b(nIn);
+	for (uint32_t lane = 0; lane < 32; ++lane) {
+		for (uint32_t i = 0; i < nIn; ++i) {
+			in_b[i] = (inputs_32[static_cast<size_t>(i) * 32 + lane] & 1U) != 0;
+		}
+		std::vector<bool> out_b = this->inference(in_b);
+		for (uint32_t o = 0; o < nOut; ++o) {
+			outputs_32[static_cast<size_t>(o) * 32 + lane] = out_b[o] ? 1 : 0;
+		}
+	}
+#endif
+}
+
+void Stone::inference_batch_avx2(const uint8_t* inputs_row_major, size_t n_samples, uint8_t* outputs_row_major) {
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t nOut = this->stbHeader.amountOfOutputs;
+	std::vector<uint8_t> in32(static_cast<size_t>(nIn) * 32, 0);
+	std::vector<uint8_t> out32(static_cast<size_t>(nOut) * 32, 0);
+
+	for (size_t s0 = 0; s0 < n_samples; s0 += 32) {
+		const size_t cnt = (s0 + 32 <= n_samples) ? 32 : (n_samples - s0);
+		std::fill(in32.begin(), in32.end(), 0);
+		for (size_t lane = 0; lane < cnt; ++lane) {
+			const uint8_t* row = inputs_row_major + (s0 + lane) * nIn;
+			for (uint32_t i = 0; i < nIn; ++i) {
+				in32[static_cast<size_t>(i) * 32 + lane] = row[i] & 1U;
+			}
+		}
+		this->inference_avx2_32(in32.data(), out32.data());
+		for (size_t lane = 0; lane < cnt; ++lane) {
+			uint8_t* out_row = outputs_row_major + (s0 + lane) * nOut;
+			for (uint32_t o = 0; o < nOut; ++o) {
+				out_row[o] = out32[static_cast<size_t>(o) * 32 + lane];
+			}
+		}
+	}
 }
