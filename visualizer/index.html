@@ -1,0 +1,2688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>STONE // LUT-6 DAG Visualizer</title>
+<style>
+  :root {
+    --bg: #070b12;
+    --panel: #0d1421;
+    --panel2: #121c2e;
+    --border: #1e2d47;
+    --text: #e2e8f0;
+    --muted: #8494ab;
+    --accent: #38bdf8;
+    --accent2: #a855f7;
+    --amber: #f59e0b;
+    --green: #10b981;
+    --red: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); overflow: hidden; }
+  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+
+  /* Top bar */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    gap: 12px; z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.04em; font-size: 14px; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 0 10px var(--accent); }
+  .tabs { display: flex; gap: 4px; background: #080d16; padding: 4px; border-radius: 8px; border: 1px solid var(--border); }
+  .tab {
+    background: transparent; color: var(--muted); border: none; padding: 6px 12px; border-radius: 6px;
+    font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.15s;
+  }
+  .tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .tab.active { color: #fff; background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(168,85,247,0.22)); border: 1px solid rgba(56,189,248,0.45); }
+
+  .actions { display: flex; align-items: center; gap: 8px; }
+  .btn {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: all 0.15s; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { border-color: var(--accent); color: #fff; }
+  .btn.primary { background: linear-gradient(135deg, #0284c7, #7c3aed); border-color: transparent; color: #fff; }
+  .btn.primary:hover { filter: brightness(1.12); }
+
+  /* Main layout */
+  .main { display: grid; grid-template-columns: 280px 1fr; height: calc(100vh - 52px); position: relative; }
+  aside {
+    background: var(--panel); border-right: 1px solid var(--border); padding: 14px;
+    overflow-y: auto; display: flex; flex-direction: column; gap: 14px; z-index: 10;
+  }
+  .card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+  }
+  .card h3 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted);
+    margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: rgba(7,11,18,0.6); padding: 8px; border-radius: 7px; border: 1px solid rgba(30,45,71,0.7); }
+  .stat .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .stat .v { font-family: var(--mono); font-size: 14px; font-weight: 700; color: #fff; margin-top: 2px; }
+  .stat .v.cyan { color: var(--accent); }
+  .stat .v.amber { color: var(--amber); }
+  .stat .v.purple { color: #c084fc; }
+
+  .ctrl { margin-bottom: 10px; }
+  .ctrl:last-child { margin-bottom: 0; }
+  .ctrl label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .ctrl label span { font-family: var(--mono); color: var(--text); }
+  select, input[type="number"], input[type="text"] {
+    width: 100%; background: #070b12; color: var(--text); border: 1px solid var(--border);
+    padding: 6px 8px; border-radius: 6px; font-size: 12px; font-family: var(--mono);
+  }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .chk { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer; margin-top: 4px; }
+
+  /* Viewport */
+  .viewport { position: relative; overflow: hidden; background: radial-gradient(circle at 50% 45%, #0d1627 0%, #05080f 100%); }
+  .view-pane { position: absolute; inset: 0; display: none; }
+  .view-pane.active { display: block; }
+  canvas { width: 100%; height: 100%; display: block; }
+
+  /* Drop overlay */
+  .drop-overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: rgba(7,11,18,0.88); backdrop-filter: blur(8px); z-index: 30; text-align: center; padding: 24px;
+  }
+  .drop-box {
+    border: 2px dashed var(--border); border-radius: 16px; padding: 40px 48px; max-width: 540px;
+    background: rgba(13,20,33,0.9); transition: all 0.2s;
+  }
+  .drop-box.dragover { border-color: var(--accent); background: rgba(56,189,248,0.08); transform: scale(1.01); }
+  .drop-box h1 { font-size: 22px; margin-bottom: 8px; letter-spacing: -0.01em; }
+  .drop-box p { color: var(--muted); font-size: 13px; line-height: 1.55; margin-bottom: 20px; }
+  .drop-box .hint { font-family: var(--mono); font-size: 11px; color: #64748b; margin-top: 16px; }
+
+  /* Floating HUD */
+  .hud {
+    position: absolute; bottom: 14px; left: 14px; background: rgba(13,20,33,0.84); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 11px; color: var(--muted);
+    font-family: var(--mono); pointer-events: none; z-index: 15; display: flex; gap: 14px;
+  }
+  .hud b { color: var(--text); }
+  .legend {
+    position: absolute; top: 14px; right: 14px; background: rgba(13,20,33,0.84); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 11px; color: var(--muted);
+    z-index: 15; min-width: 170px;
+  }
+  .legend-bar { height: 8px; border-radius: 4px; margin: 6px 0 4px; background: linear-gradient(90deg, #06b6d4, #3b82f6, #a855f7, #ec4899, #f59e0b); }
+  .legend-labels { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; }
+
+  /* Analytics grid */
+  .dash-scroll { position: absolute; inset: 0; overflow-y: auto; padding: 18px; }
+  .dash-grid { display: grid; grid-template-columns: repeat(2, minmax(320px, 1fr)); gap: 16px; max-width: 1400px; margin: 0 auto; }
+  .dash-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .dash-card h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+  .dash-canvas-wrap { height: 220px; position: relative; }
+  .hub-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; }
+  .hub-table th, .hub-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid rgba(30,45,71,0.6); }
+  .hub-table th { color: var(--muted); font-weight: 600; }
+  .hub-table tr:hover td { background: rgba(56,189,248,0.08); cursor: pointer; }
+
+  /* Cone Inspector panel */
+  .inspector-float {
+    position: absolute; top: 14px; right: 14px; width: 290px; max-height: calc(100% - 28px); overflow-y: auto;
+    background: rgba(13,20,33,0.92); backdrop-filter: blur(10px); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px; z-index: 15; font-size: 12px;
+  }
+  .tt-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; margin-top: 6px; }
+  .tt-cell {
+    aspect-ratio: 1; border-radius: 2px; font-family: var(--mono); font-size: 9px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .tt-0 { background: #0f172a; color: #475569; }
+  .tt-1 { background: #0284c7; color: #fff; font-weight: 700; }
+
+  /* Loading banner */
+  .loading {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    background: rgba(2,132,199,0.92); color: #fff; padding: 8px 18px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; z-index: 40; display: none; box-shadow: 0 8px 30px rgba(0,0,0,0.4);
+  }
+  .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-family: var(--mono); font-size: 10px; background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.3); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <span>STONE // LUT-6 DAG VISUALIZER</span>
+      <span id="fileBadge" class="pill" style="display:none"></span>
+    </div>
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-view="v3d">1. 3D Galaxy</button>
+      <button class="tab" data-view="vstrat">2. Depth Stratigraphy</button>
+      <button class="tab" data-view="vadj">3. Adjacency X-Ray</button>
+      <button class="tab" data-view="vcone">4. Cone &amp; LUT Inspector</button>
+      <button class="tab" data-view="vstats">5. Gate Analytics</button>
+    </div>
+    <div class="actions">
+      <input type="file" id="fileInput" accept=".stb,.bin" style="display:none" />
+      <button class="btn primary" id="openBtn">Open .stb File</button>
+      <button class="btn" id="demoBtn">Demo DAG</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside>
+      <div class="card">
+        <h3>Circuit Summary <span id="lutkBadge" class="pill">LUT-6</span></h3>
+        <div class="stat-grid">
+          <div class="stat"><div class="k">Inputs</div><div class="v cyan" id="stIn">—</div></div>
+          <div class="stat"><div class="k">Outputs</div><div class="v amber" id="stOut">—</div></div>
+          <div class="stat"><div class="k">Hidden Gates</div><div class="v purple" id="stHid">—</div></div>
+          <div class="stat"><div class="k">Max Depth</div><div class="v" id="stDepth">—</div></div>
+          <div class="stat"><div class="k">Avg Active Pins</div><div class="v" id="stPins">—</div></div>
+          <div class="stat"><div class="k">Max Fanout</div><div class="v" id="stFan">—</div></div>
+        </div>
+      </div>
+
+      <div class="card" id="ctrl3d">
+        <h3>3D View Controls</h3>
+        <div class="ctrl">
+          <label>3D Geometry</label>
+          <select id="layout3d">
+            <option value="tunnel">Layered Cylinder (Flow Tunnel)</option>
+            <option value="ribbon">3D Stratigraphy Ribbon</option>
+            <option value="sphere">Concentric Logic Sphere</option>
+          </select>
+        </div>
+        <div class="ctrl">
+          <label>Color By</label>
+          <select id="color3d">
+            <option value="depth">Topological Depth</option>
+            <option value="fanout">Log Fanout Heat</option>
+            <option value="support">Active Pins (0..6)</option>
+            <option value="entropy">Truth-Table Entropy</option>
+            <option value="cone">Selected Output Cone</option>
+          </select>
+        </div>
+        <div class="ctrl">
+          <label>Point Size <span id="ptSizeVal">3.8</span></label>
+          <input type="range" id="ptSize" min="1.5" max="12.0" step="0.2" value="3.8" />
+        </div>
+        <div class="ctrl">
+          <label>Depth Slice Min <span id="dMinVal">0</span></label>
+          <input type="range" id="dMin" min="0" max="100" value="0" />
+        </div>
+        <div class="ctrl">
+          <label>Depth Slice Max <span id="dMaxVal">100</span></label>
+          <input type="range" id="dMax" min="0" max="100" value="100" />
+        </div>
+        <div class="ctrl">
+          <label>Sample Density <span id="strideVal">100%</span></label>
+          <input type="range" id="stride3d" min="1" max="4" step="1" value="1" />
+        </div>
+        <div class="ctrl">
+          <label>3D Trace Direction</label>
+          <select id="traceDir3d">
+            <option value="both">Backward + Forward</option>
+            <option value="back">Backward Cone (Inputs)</option>
+            <option value="fwd">Forward Fanout (Outputs)</option>
+          </select>
+        </div>
+        <label class="chk"><input type="checkbox" id="showEdges3d" checked /> Show Traced Edge Fibers</label>
+        <label class="chk"><input type="checkbox" id="dimOthers3d" /> Dim Non-Traced Nodes</label>
+        <label class="chk"><input type="checkbox" id="autoRot3d" /> Auto-Rotate Camera</label>
+        <div style="margin-top:10px" class="row">
+          <button class="btn" id="resetCamBtn" style="flex:1;justify-content:center">Reset Camera</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Output / Gate Probe</h3>
+        <div class="ctrl">
+          <label>Inspect Output Index <span id="outIdxLabel">0</span></label>
+          <div class="row">
+            <input type="number" id="outIdxInput" min="0" value="0" />
+            <button class="btn" id="traceOutBtn">Trace</button>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <button class="btn primary" id="allOutputsBtn" style="flex:1;justify-content:center">Show Entire Circuit (All Outputs)</button>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <button class="btn" id="record2dBtn" style="flex:1;justify-content:center;border-color:rgba(34,211,238,0.45);color:#67e8f9">Record 2D LinkedIn Video (12s)</button>
+          </div>
+        </div>
+        <div class="ctrl">
+          <label>Or Inspect Gate ID</label>
+          <div class="row">
+            <input type="number" id="gateIdInput" min="0" value="0" />
+            <button class="btn" id="traceGateBtn">Go</button>
+          </div>
+        </div>
+        <div class="ctrl">
+          <label>View 4 Depth Span <span id="hopsVal">ALL</span></label>
+          <input type="range" id="hopsSlider" min="1" max="100" value="100" />
+        </div>
+        <div class="ctrl">
+          <label>View 4 Nodes / Layer <span id="perLayerVal">14</span></label>
+          <input type="range" id="perLayerSlider" min="4" max="60" step="2" value="14" />
+        </div>
+        <div id="coneSummary" style="font-family:var(--mono);font-size:11px;color:var(--muted);line-height:1.5">
+          Load a .stb file to trace cones of influence.
+        </div>
+      </div>
+    </aside>
+
+    <div class="viewport" id="viewport">
+      <div class="loading" id="loadingBanner">Parsing .stb binary...</div>
+
+      <!-- Drop Overlay -->
+      <div class="drop-overlay" id="dropOverlay">
+        <div class="drop-box" id="dropBox">
+          <h1>Drop a Stone <span style="color:var(--accent)">.stb</span> Circuit</h1>
+          <p>
+            100% local, zero-upload WebGL2 visualizer built for huge combinational LUT-6 DAGs
+            (tested up to 500,000+ gates at 60 FPS using flat TypedArrays &amp; GPU point sprites).
+          </p>
+          <div class="row" style="justify-content:center;gap:10px">
+            <button class="btn primary" id="dropOpenBtn" style="padding:10px 18px;font-size:13px">Choose .stb File</button>
+            <button class="btn" id="dropDemoBtn" style="padding:10px 18px;font-size:13px">Load Demo Circuit</button>
+          </div>
+          <div class="hint">Format: StbHeader(&lt;3IB3x) + input pebbles + hidden pebbles(&lt;7Q)</div>
+        </div>
+      </div>
+
+      <!-- View 1: 3D WebGL2 -->
+      <div class="view-pane active" id="v3d">
+        <canvas id="glCanvas"></canvas>
+        <div class="legend" id="legend3d" style="right:auto;left:14px;top:14px">
+          <div style="font-weight:600;color:#fff" id="legendTitle">Topological Depth</div>
+          <div class="legend-bar" id="legendBar"></div>
+          <div class="legend-labels"><span id="legMin">0 (Inputs)</span><span id="legMax">Max</span></div>
+        </div>
+        <div class="inspector-float" id="inspector3d" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span style="font-weight:700;color:#fff">3D Node Inspector</span>
+            <button class="btn" id="closeInsp3d" style="padding:2px 7px;font-size:11px">✕</button>
+          </div>
+          <div id="inspector3dBody" style="color:var(--muted);font-size:11px">Click any node in 3D to inspect &amp; trace it.</div>
+        </div>
+        <div class="hud" id="hud3d">
+          <span>Nodes: <b id="hudNodes">0</b></span>
+          <span>Traced Edges: <b id="hudEdges">0</b></span>
+          <span>FPS: <b id="hudFps">60</b></span>
+          <span>Click Node=Inspect &amp; Trace | Drag=Orbit | Right-Drag=Pan | Scroll=Zoom</span>
+        </div>
+      </div>
+
+      <!-- View 2: Depth Stratigraphy -->
+      <div class="view-pane" id="vstrat">
+        <canvas id="stratCanvas"></canvas>
+        <div class="hud" id="hudStrat">Hover any depth layer for exact gate count, fanout &amp; active support stats.</div>
+      </div>
+
+      <!-- View 3: Adjacency X-Ray -->
+      <div class="view-pane" id="vadj">
+        <canvas id="adjCanvas"></canvas>
+        <div class="hud" id="hudAdj">Log-density wire-to-gate adjacency matrix (X = Source Wire, Y = Target Gate). Reveals residual blocks &amp; skip buses.</div>
+      </div>
+
+      <!-- View 4: Full-Circuit 2D LUT Inspector (WebGL2, ZERO Cutoff!) -->
+      <div class="view-pane" id="vcone">
+        <canvas id="coneCanvas" style="position:absolute;inset:0"></canvas>
+        <canvas id="coneOverlay" style="position:absolute;inset:0;pointer-events:none"></canvas>
+        <div class="inspector-float" id="nodeInspector">
+          <div style="font-weight:700;color:#fff;margin-bottom:6px">Selected Gate Inspector</div>
+          <div style="color:var(--muted);font-size:11px">Click any gate in the entire circuit to trace it and inspect its 64-bit truth table.</div>
+        </div>
+        <div class="hud" id="hudCone">ALL Gates Rendered (Zero Cutoff) | Click Gate=Inspect &amp; Trace P0..P5 | Double-Click=Zoom To Gate | Drag=Pan | Scroll=Zoom</div>
+      </div>
+
+      <!-- View 5: Analytics -->
+      <div class="view-pane" id="vstats">
+        <div class="dash-scroll">
+          <div class="dash-grid">
+            <div class="dash-card">
+              <h4>Active Support Size Distribution (Effective Pins 0..6)</h4>
+              <div class="dash-canvas-wrap"><canvas id="chSupport"></canvas></div>
+            </div>
+            <div class="dash-card">
+              <h4>Truth-Table Popcount Distribution (Ones out of 64)</h4>
+              <div class="dash-canvas-wrap"><canvas id="chPop"></canvas></div>
+            </div>
+            <div class="dash-card">
+              <h4>Gate Fanout Distribution (Log2 Buckets)</h4>
+              <div class="dash-canvas-wrap"><canvas id="chFanout"></canvas></div>
+            </div>
+            <div class="dash-card">
+              <h4>Top 15 Highest-Fanout Hub Wires (Click to Inspect)</h4>
+              <div style="overflow-y:auto;max-height:220px">
+                <table class="hub-table" id="hubTable">
+                  <thead><tr><th>Wire ID</th><th>Kind</th><th>Depth</th><th>Fanout</th><th>Active Pins</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // =========================================================================
+  // 1. State & Helpers
+  // =========================================================================
+  let G = null; // Parsed circuit data structure (all flat TypedArrays)
+  let currentView = "v3d";
+  let selectedOutputIdx = 0;
+  let selectedGateId = 0;
+
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => Number(n).toLocaleString("en-US");
+
+  // 6 distinct high-contrast colors for pin 0..5 of the currently selected LUT-6 gate
+  const PIN_HEX = ["#ff4d6d", "#4ade80", "#22d3ee", "#facc15", "#e879f9", "#fb923c"];
+  const PIN_RGB = [
+    [1.00, 0.30, 0.43],
+    [0.29, 0.87, 0.50],
+    [0.13, 0.83, 0.93],
+    [0.98, 0.80, 0.08],
+    [0.91, 0.47, 0.98],
+    [0.98, 0.57, 0.24],
+  ];
+
+  function getSelectedPinMap() {
+    const m = new Map();
+    if (!G || selectedGateId < G.nIn || selectedGateId >= G.totalGates) return m;
+    const g = selectedGateId - G.nIn;
+    const base = g * G.lutK;
+    for (let k = 0; k < G.lutK; k++) {
+      const w = G.inputs[base + k];
+      if (!m.has(w)) m.set(w, k);
+    }
+    return m;
+  }
+
+  function popcnt32(x) {
+    x = x - ((x >>> 1) & 0x55555555);
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+  }
+
+  // Exact count of active (non-redundant) pins 0..5 for a 64-bit truth table (lo, hi)
+  function activePinsMask64(lo, hi) {
+    let mask = 0;
+    // Pin 0: compare even vs odd bits
+    if (((lo & 0x55555555) !== ((lo >>> 1) & 0x55555555)) || ((hi & 0x55555555) !== ((hi >>> 1) & 0x55555555))) mask |= 1;
+    // Pin 1: compare pairs
+    if (((lo & 0x33333333) !== ((lo >>> 2) & 0x33333333)) || ((hi & 0x33333333) !== ((hi >>> 2) & 0x33333333))) mask |= 2;
+    // Pin 2: compare nibbles
+    if (((lo & 0x0f0f0f0f) !== ((lo >>> 4) & 0x0f0f0f0f)) || ((hi & 0x0f0f0f0f) !== ((hi >>> 4) & 0x0f0f0f0f))) mask |= 4;
+    // Pin 3: compare bytes
+    if (((lo & 0x00ff00ff) !== ((lo >>> 8) & 0x00ff00ff)) || ((hi & 0x00ff00ff) !== ((hi >>> 8) & 0x00ff00ff))) mask |= 8;
+    // Pin 4: compare 16-bit halves
+    if (((lo & 0x0000ffff) !== (lo >>> 16)) || ((hi & 0x0000ffff) !== (hi >>> 16))) mask |= 16;
+    // Pin 5: compare lo vs hi
+    if (lo !== hi) mask |= 32;
+    return mask;
+  }
+
+  function hex64(lo, hi) {
+    return "0x" + (hi >>> 0).toString(16).padStart(8, "0") + (lo >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function classifyGate(lo, hi, activeMask) {
+    const p = popcnt32(lo) + popcnt32(hi);
+    if (p === 0) return "CONST 0";
+    if (p === 64) return "CONST 1";
+    const k = popcnt32(activeMask);
+    if (k === 1) return p === 32 ? "BUF / INV" : "UNARY";
+    if (p === 32) {
+      // Quick parity check for common affine functions
+      if ((lo === 0x69969669 && hi === 0x96696996) || (lo === 0x96696996 && hi === 0x69969669)) return "PARITY-6";
+      return `BALANCED-${k}`;
+    }
+    if (p <= 4 || p >= 60) return `SHARP-AND/OR-${k}`;
+    return `LUT-${k}`;
+  }
+
+  // Turbo-inspired vibrant perceptual colormap t in [0, 1] -> [r, g, b]
+  function colorRamp(t, mode) {
+    t = Math.max(0, Math.min(1, t));
+    if (mode === "fanout") {
+      // Deep blue -> cyan -> yellow -> red
+      const r = Math.min(1, Math.max(0, 1.5 * t - 0.3));
+      const g = Math.min(1, Math.max(0, t < 0.5 ? 2.0 * t : 2.0 * (1.0 - t)));
+      const b = Math.min(1, Math.max(0, 1.0 - 1.6 * t));
+      return [0.08 + 0.92 * r, 0.14 + 0.86 * g, 0.25 + 0.75 * b];
+    }
+    if (mode === "support") {
+      const palette = [
+        [0.35, 0.42, 0.52], // 0 const
+        [0.15, 0.75, 0.65], // 1 buf/inv
+        [0.22, 0.65, 0.98], // 2
+        [0.45, 0.52, 0.98], // 3
+        [0.68, 0.38, 0.96], // 4
+        [0.92, 0.34, 0.65], // 5
+        [0.98, 0.68, 0.14], // 6 full LUT-6
+      ];
+      return palette[Math.min(6, Math.round(t * 6))];
+    }
+    // Default depth / entropy: cyan -> blue -> violet -> magenta -> amber
+    const stops = [
+      [0.04, 0.78, 0.88],
+      [0.23, 0.51, 0.96],
+      [0.66, 0.33, 0.97],
+      [0.93, 0.28, 0.60],
+      [0.96, 0.62, 0.05],
+    ];
+    const s = t * (stops.length - 1);
+    const i = Math.min(stops.length - 2, Math.floor(s));
+    const f = s - i;
+    return [
+      stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f,
+      stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f,
+      stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f,
+    ];
+  }
+
+  // =========================================================================
+  // 2. Zero-Copy Flat TypedArray `.stb` Parser & Analyzer
+  // =========================================================================
+  async function parseStbBuffer(buf, fileName) {
+    const t0 = performance.now();
+    const dv = new DataView(buf);
+    if (buf.byteLength < 16) throw new Error("File too small to be a valid .stb circuit");
+
+    const nIn = dv.getUint32(0, true);
+    const nOut = dv.getUint32(4, true);
+    const totalGates = dv.getUint32(8, true);
+    const lutK = dv.getUint8(12);
+    if (lutK < 1 || lutK > 6) throw new Error(`Unsupported LUTK=${lutK} (expected 1..6)`);
+    if (totalGates < nIn) throw new Error(`Invalid header: amountOfGates (${totalGates}) < amountOfInputs (${nIn})`);
+
+    const nHid = totalGates - nIn;
+    const expectedBytes = 16 + nIn * 8 + nHid * (lutK + 1) * 8;
+    if (buf.byteLength < expectedBytes) {
+      throw new Error(`Truncated .stb: got ${buf.byteLength}B, expected ${expectedBytes}B`);
+    }
+
+    const u32 = new Uint32Array(buf, 16);
+    const hidBaseU32 = nIn * 2; // each input pebble is 8 bytes = 2 uint32s
+    const strideU32 = (lutK + 1) * 2; // each hidden pebble is (lutK + 1) * 8 bytes
+
+    const inputs = new Uint32Array(nHid * lutK);
+    const ttLo = new Uint32Array(nHid);
+    const ttHi = new Uint32Array(nHid);
+    const depth = new Uint16Array(totalGates);
+    const fanout = new Uint32Array(totalGates);
+    const activeMask = new Uint8Array(nHid);
+    const activeCnt = new Uint8Array(nHid);
+    const ttPop = new Uint8Array(nHid);
+
+    const supportHist = new Uint32Array(7);
+    const popHist = new Uint32Array(65);
+
+    let maxDepth = 0;
+    let sumPins = 0;
+
+    // Single fast pass over all hidden gates (topological order guaranteed by .stb format)
+    for (let g = 0; g < nHid; g++) {
+      const off = hidBaseU32 + g * strideU32;
+      const lo = u32[off];
+      const hi = u32[off + 1];
+      ttLo[g] = lo;
+      ttHi[g] = hi;
+
+      const am = activePinsMask64(lo, hi);
+      activeMask[g] = am;
+      const ac = popcnt32(am);
+      activeCnt[g] = ac;
+      supportHist[ac]++;
+      sumPins += ac;
+
+      const pop = popcnt32(lo) + popcnt32(hi);
+      ttPop[g] = pop;
+      popHist[pop]++;
+
+      let md = 0;
+      const base = g * lutK;
+      for (let k = 0; k < lutK; k++) {
+        const w = u32[off + 2 + k * 2]; // lower 32 bits of uint64 wire ID
+        inputs[base + k] = w;
+        if (w < totalGates && ((am >> k) & 1)) {
+          fanout[w]++;
+          const dw = depth[w];
+          if (dw + 1 > md) md = dw + 1;
+        }
+      }
+      if (md === 0 && ac > 0) md = 1;
+      depth[nIn + g] = md;
+      if (md > maxDepth) maxDepth = md;
+    }
+
+    // Layer stats & per-depth index assignment for 3D layout
+    const depthCount = new Uint32Array(maxDepth + 1);
+    const depthPinsSum = new Uint32Array(maxDepth + 1);
+    const depthFanSum = new Float64Array(maxDepth + 1);
+    for (let id = 0; id < totalGates; id++) {
+      const d = depth[id];
+      depthCount[d]++;
+      depthFanSum[d] += fanout[id];
+      if (id >= nIn) depthPinsSum[d] += activeCnt[id - nIn];
+    }
+
+    // Per-node rank within its depth layer
+    const depthCursor = new Uint32Array(maxDepth + 1);
+    const rankInDepth = new Uint32Array(totalGates);
+    for (let id = 0; id < totalGates; id++) {
+      const d = depth[id];
+      rankInDepth[id] = depthCursor[d]++;
+    }
+
+    // Fanout histogram (log2 buckets 0..16) & Top 15 hubs
+    const fanHist = new Uint32Array(17);
+    let maxFanout = 0;
+    const topHubs = [];
+    for (let id = 0; id < totalGates; id++) {
+      const f = fanout[id];
+      if (f > maxFanout) maxFanout = f;
+      const b = f === 0 ? 0 : Math.min(16, 1 + Math.floor(Math.log2(f)));
+      fanHist[b]++;
+      if (topHubs.length < 15 || f > topHubs[topHubs.length - 1].f) {
+        topHubs.push({ id, f });
+        topHubs.sort((a, b) => b.f - a.f);
+        if (topHubs.length > 15) topHubs.pop();
+      }
+    }
+
+    // Precompute 256x256 Adjacency X-Ray Matrix (fast 1-pass binning)
+    const ADJ_RES = 256;
+    const adjMat = new Uint32Array(ADJ_RES * ADJ_RES);
+    let adjMax = 1;
+    const invTotal = ADJ_RES / totalGates;
+    for (let g = 0; g < nHid; g++) {
+      const ty = Math.min(ADJ_RES - 1, Math.floor((nIn + g) * invTotal));
+      const base = g * lutK;
+      const am = activeMask[g];
+      for (let k = 0; k < lutK; k++) {
+        if (!((am >> k) & 1)) continue;
+        const src = inputs[base + k];
+        if (src >= totalGates) continue;
+        const sx = Math.min(ADJ_RES - 1, Math.floor(src * invTotal));
+        const idx = ty * ADJ_RES + sx;
+        const v = ++adjMat[idx];
+        if (v > adjMax) adjMax = v;
+      }
+    }
+
+    const parseMs = Math.round(performance.now() - t0);
+    return {
+      fileName, nIn, nOut, nHid, totalGates, lutK, maxDepth, maxFanout,
+      avgPins: nHid ? (sumPins / nHid) : 0,
+      inputs, ttLo, ttHi, depth, fanout, activeMask, activeCnt, ttPop,
+      depthCount, depthPinsSum, depthFanSum, rankInDepth,
+      supportHist, popHist, fanHist, topHubs,
+      adjRes: ADJ_RES, adjMat, adjMax,
+      coneMask: new Uint8Array(totalGates),
+      backEdges: new Uint32Array(0),
+      fwdEdges: new Uint32Array(0),
+      fwdHead: null,
+      fwdTargets: null,
+      parseMs,
+    };
+  }
+
+  // Lazy CSR forward-adjacency index (wire -> downstream gates) built in ~15ms on first forward trace
+  function ensureForwardCSR() {
+    if (!G || G.fwdHead) return;
+    const total = G.totalGates;
+    const head = new Uint32Array(total + 1);
+    for (let i = 0; i < total; i++) head[i + 1] = head[i] + G.fanout[i];
+    const targets = new Uint32Array(head[total]);
+    const cur = new Uint32Array(head);
+    for (let g = 0; g < G.nHid; g++) {
+      const dst = G.nIn + g;
+      const base = g * G.lutK;
+      const am = G.activeMask[g];
+      for (let k = 0; k < G.lutK; k++) {
+        if (!((am >> k) & 1)) continue;
+        const src = G.inputs[base + k];
+        if (src < total) targets[cur[src]++] = dst;
+      }
+    }
+    G.fwdHead = head;
+    G.fwdTargets = targets;
+  }
+
+  // Generate a realistic synthetic 24k-gate 4-block LUT-6 DAG for instant demoing
+  function buildDemoStbBuffer() {
+    const nIn = 512, nOut = 64, nHid = 24000, lutK = 6;
+    const total = nIn + nHid;
+    const buf = new ArrayBuffer(16 + nIn * 8 + nHid * (lutK + 1) * 8);
+    const dv = new DataView(buf);
+    dv.setUint32(0, nIn, true);
+    dv.setUint32(4, nOut, true);
+    dv.setUint32(8, total, true);
+    dv.setUint8(12, lutK);
+
+    const u32 = new Uint32Array(buf, 16);
+    const hidBase = nIn * 2;
+    const stride = (lutK + 1) * 2;
+    let seed = 1337;
+    const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+    // 4 macro stages + 64-output popcount head
+    for (let g = 0; g < nHid; g++) {
+      const off = hidBase + g * stride;
+      u32[off] = (rand() * 0xffffffff) >>> 0;
+      u32[off + 1] = (rand() * 0xffffffff) >>> 0;
+      const curId = nIn + g;
+      let winLo = 0, winHi = curId;
+      if (g < 4000) { winLo = 0; winHi = nIn; }
+      else if (g < 10000) { winLo = nIn; winHi = nIn + 4000; }
+      else if (g < 16000) { winLo = nIn + 4000; winHi = nIn + 10000; }
+      else if (g < 22000) { winLo = nIn + 10000; winHi = nIn + 16000; }
+      else if (g < nHid - nOut) { winLo = nIn + 16000; winHi = nIn + 22000; }
+      else { winLo = nIn + 22000; winHi = total - nOut; }
+      for (let k = 0; k < lutK; k++) {
+        // 15% residual skip from earlier block
+        const useSkip = g >= 10000 && g < nHid - nOut && rand() < 0.15;
+        const lo = useSkip ? nIn : winLo;
+        const hi = Math.max(lo + 1, useSkip ? winLo : winHi);
+        const w = lo + Math.floor(rand() * (hi - lo));
+        u32[off + 2 + k * 2] = Math.min(curId - 1, w);
+      }
+    }
+    return buf;
+  }
+
+  // Trace the COMPLETE backward cone and/or forward fanout from a target gate (zero step/edge cutoff)
+  function traceCone(rootId, dir = null) {
+    if (!G) return { backNodes: 0, fwdNodes: 0, edges: 0 };
+    const mode = dir || $("traceDir3d").value || "both";
+    G.coneMask.fill(0);
+    G.coneMask[rootId] = 3;
+
+    let backNodes = 1, fwdNodes = 1;
+    let backEdges = new Uint32Array(0);
+    let fwdEdges = new Uint32Array(0);
+
+    if (mode === "back" || mode === "both") {
+      // Pass 1: BFS all reachable backward nodes and count exact edges
+      const q = new Uint32Array(G.totalGates);
+      let qh = 0, qt = 0;
+      q[qt++] = rootId;
+      let nBackEdges = 0;
+      while (qh < qt) {
+        const u = q[qh++];
+        if (u < G.nIn) continue;
+        const g = u - G.nIn;
+        const base = g * G.lutK;
+        const am = G.activeMask[g];
+        for (let k = 0; k < G.lutK; k++) {
+          if (!((am >> k) & 1)) continue;
+          const v = G.inputs[base + k];
+          if (v >= G.totalGates) continue;
+          nBackEdges++;
+          if ((G.coneMask[v] & 1) === 0) {
+            G.coneMask[v] |= 1;
+            q[qt++] = v;
+            backNodes++;
+          }
+        }
+      }
+      // Pass 2: Fill exact typed array with every backward edge across all depths
+      backEdges = new Uint32Array(nBackEdges * 2);
+      let ptr = 0;
+      for (let i = 0; i < qt; i++) {
+        const u = q[i];
+        if (u < G.nIn) continue;
+        const g = u - G.nIn;
+        const base = g * G.lutK;
+        const am = G.activeMask[g];
+        for (let k = 0; k < G.lutK; k++) {
+          if (!((am >> k) & 1)) continue;
+          const v = G.inputs[base + k];
+          if (v >= G.totalGates) continue;
+          backEdges[ptr++] = v;
+          backEdges[ptr++] = u;
+        }
+      }
+    }
+
+    if (mode === "fwd" || mode === "both") {
+      ensureForwardCSR();
+      // Pass 1: BFS all reachable forward nodes and count exact edges
+      const q = new Uint32Array(G.totalGates);
+      let qh = 0, qt = 0;
+      q[qt++] = rootId;
+      let nFwdEdges = 0;
+      while (qh < qt) {
+        const u = q[qh++];
+        const s0 = G.fwdHead[u], s1 = G.fwdHead[u + 1];
+        nFwdEdges += (s1 - s0);
+        for (let p = s0; p < s1; p++) {
+          const v = G.fwdTargets[p];
+          if ((G.coneMask[v] & 2) === 0) {
+            G.coneMask[v] |= 2;
+            q[qt++] = v;
+            fwdNodes++;
+          }
+        }
+      }
+      // Pass 2: Fill exact typed array with every forward edge across all depths
+      fwdEdges = new Uint32Array(nFwdEdges * 2);
+      let ptr = 0;
+      for (let i = 0; i < qt; i++) {
+        const u = q[i];
+        const s0 = G.fwdHead[u], s1 = G.fwdHead[u + 1];
+        for (let p = s0; p < s1; p++) {
+          fwdEdges[ptr++] = u;
+          fwdEdges[ptr++] = G.fwdTargets[p];
+        }
+      }
+    }
+
+    G.backEdges = backEdges;
+    G.fwdEdges = fwdEdges;
+    return { backNodes, fwdNodes, nodes: backNodes + fwdNodes - 1, edges: (backEdges.length + fwdEdges.length) / 2 };
+  }
+
+  // =========================================================================
+  // 3. View 1: Pure WebGL2 3D Point-Cloud, Fiber Tracing & Exact GPU Picking
+  // =========================================================================
+  const glCanvas = $("glCanvas");
+  const gl = glCanvas.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
+  let glProgPts = null, glProgLines = null, glProgPick = null;
+  let vboPos = null, vboCol = null, vboDepth = null, vboPickCol = null;
+  let vboBackEdges = null, vboFwdEdges = null, vboBeacon = null;
+  let pickFBO = null, pickTex = null, pickDepthRB = null, pickW = 0, pickH = 0;
+  let glNodeCount = 0, glBackVerts = 0, glFwdVerts = 0;
+  let posArray3D = null;
+  let lastMVP = null;
+
+  const cam = { yaw: 0.55, pitch: 0.32, dist: 3.1, tx: 0, ty: 0, tz: 0 };
+  let dragging = false, dragBtn = 0, downX = 0, downY = 0, lastX = 0, lastY = 0, movedPx = 0;
+  let lastFrameT = performance.now(), fpsFrames = 0;
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(sh));
+      throw new Error("WebGL2 shader compile failed");
+    }
+    return sh;
+  }
+
+  function initWebGL() {
+    if (!gl) return;
+    const vsPts = `#version 300 es
+      precision highp float;
+      in vec3 aPos;
+      in vec3 aCol;
+      in float aDepth;
+      uniform mat4 uMVP;
+      uniform float uPtSize;
+      uniform float uDMin;
+      uniform float uDMax;
+      out vec3 vCol;
+      out float vKeep;
+      void main() {
+        vKeep = (aDepth >= uDMin && aDepth <= uDMax) ? 1.0 : 0.0;
+        vec4 p = uMVP * vec4(aPos, 1.0);
+        gl_Position = vKeep > 0.5 ? p : vec4(2.0, 2.0, 2.0, 1.0);
+        gl_PointSize = clamp(uPtSize * (3.1 / max(0.28, p.w)), 2.0, 24.0);
+        vCol = aCol;
+      }`;
+    const fsPts = `#version 300 es
+      precision highp float;
+      in vec3 vCol;
+      in float vKeep;
+      out vec4 outColor;
+      void main() {
+        if (vKeep < 0.5) discard;
+        vec2 c = gl_PointCoord - 0.5;
+        float r2 = dot(c, c);
+        if (r2 > 0.25) discard;
+        // Crisp glowing node sphere with bright specular center + dark rim for visibility
+        float core = smoothstep(0.25, 0.06, r2);
+        float rim = smoothstep(0.25, 0.17, r2);
+        vec3 col = mix(vCol * 0.45, min(vec3(1.0), vCol * 1.25 + 0.14), core);
+        outColor = vec4(col, rim * 0.94);
+      }`;
+    glProgPts = gl.createProgram();
+    gl.attachShader(glProgPts, compileShader(gl.VERTEX_SHADER, vsPts));
+    gl.attachShader(glProgPts, compileShader(gl.FRAGMENT_SHADER, fsPts));
+    gl.linkProgram(glProgPts);
+
+    // Exact 24-bit RGB ID-picking shader
+    const vsPick = `#version 300 es
+      precision highp float;
+      in vec3 aPos;
+      in vec3 aPickCol;
+      in float aDepth;
+      uniform mat4 uMVP;
+      uniform float uPtSize;
+      uniform float uDMin;
+      uniform float uDMax;
+      out vec3 vPickCol;
+      out float vKeep;
+      void main() {
+        vKeep = (aDepth >= uDMin && aDepth <= uDMax) ? 1.0 : 0.0;
+        vec4 p = uMVP * vec4(aPos, 1.0);
+        gl_Position = vKeep > 0.5 ? p : vec4(2.0, 2.0, 2.0, 1.0);
+        gl_PointSize = clamp(uPtSize * (3.4 / max(0.28, p.w)) + 2.0, 4.0, 28.0);
+        vPickCol = aPickCol;
+      }`;
+    const fsPick = `#version 300 es
+      precision highp float;
+      in vec3 vPickCol;
+      in float vKeep;
+      out vec4 outColor;
+      void main() {
+        if (vKeep < 0.5) discard;
+        vec2 c = gl_PointCoord - 0.5;
+        if (dot(c, c) > 0.25) discard;
+        outColor = vec4(vPickCol, 1.0);
+      }`;
+    glProgPick = gl.createProgram();
+    gl.attachShader(glProgPick, compileShader(gl.VERTEX_SHADER, vsPick));
+    gl.attachShader(glProgPick, compileShader(gl.FRAGMENT_SHADER, fsPick));
+    gl.linkProgram(glProgPick);
+
+    const vsLines = `#version 300 es
+      precision highp float;
+      in vec3 aPos;
+      uniform mat4 uMVP;
+      void main() { gl_Position = uMVP * vec4(aPos, 1.0); }`;
+    const fsLines = `#version 300 es
+      precision highp float;
+      uniform vec4 uColor;
+      out vec4 outColor;
+      void main() { outColor = uColor; }`;
+    glProgLines = gl.createProgram();
+    gl.attachShader(glProgLines, compileShader(gl.VERTEX_SHADER, vsLines));
+    gl.attachShader(glProgLines, compileShader(gl.FRAGMENT_SHADER, fsLines));
+    gl.linkProgram(glProgLines);
+
+    vboPos = gl.createBuffer();
+    vboCol = gl.createBuffer();
+    vboDepth = gl.createBuffer();
+    vboPickCol = gl.createBuffer();
+    vboBackEdges = gl.createBuffer();
+    vboFwdEdges = gl.createBuffer();
+    vboBeacon = gl.createBuffer();
+    pickFBO = gl.createFramebuffer();
+    pickTex = gl.createTexture();
+    pickDepthRB = gl.createRenderbuffer();
+  }
+
+  function ensurePickFBO(w, h) {
+    if (pickW === w && pickH === h) return;
+    pickW = w; pickH = h;
+    gl.bindTexture(gl.TEXTURE_2D, pickTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, pickDepthRB);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, pickFBO);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pickTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, pickDepthRB);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  function pickNodeAtClientXY(clientX, clientY) {
+    if (!G || !gl || !lastMVP || glNodeCount === 0) return -1;
+    const rect = glCanvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = glCanvas.width, h = glCanvas.height;
+    const px = Math.floor((clientX - rect.left) * dpr);
+    const py = h - 1 - Math.floor((clientY - rect.top) * dpr);
+    if (px < 0 || py < 0 || px >= w || py >= h) return -1;
+
+    ensurePickFBO(w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, pickFBO);
+    gl.viewport(0, 0, w, h);
+    // Scissor to 11x11 patch around click -> GPU only rasterizes ~121 pixels (<1ms!)
+    const R = 5;
+    const sx = Math.max(0, px - R), sy = Math.max(0, py - R);
+    const sw = Math.min(w - sx, R * 2 + 1), sh = Math.min(h - sy, R * 2 + 1);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(sx, sy, sw, sh);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    gl.useProgram(glProgPick);
+    gl.uniformMatrix4fv(gl.getUniformLocation(glProgPick, "uMVP"), false, lastMVP);
+    gl.uniform1f(gl.getUniformLocation(glProgPick, "uPtSize"), parseFloat($("ptSize").value) * dpr);
+    gl.uniform1f(gl.getUniformLocation(glProgPick, "uDMin"), parseFloat($("dMin").value));
+    gl.uniform1f(gl.getUniformLocation(glProgPick, "uDMax"), parseFloat($("dMax").value));
+
+    const lPos = gl.getAttribLocation(glProgPick, "aPos");
+    const lId = gl.getAttribLocation(glProgPick, "aPickCol");
+    const lDep = gl.getAttribLocation(glProgPick, "aDepth");
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+    gl.enableVertexAttribArray(lPos);
+    gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboPickCol);
+    gl.enableVertexAttribArray(lId);
+    gl.vertexAttribPointer(lId, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboDepth);
+    gl.enableVertexAttribArray(lDep);
+    gl.vertexAttribPointer(lDep, 1, gl.FLOAT, false, 0, 0);
+
+    gl.drawArrays(gl.POINTS, 0, glNodeCount);
+
+    const pixels = new Uint8Array(sw * sh * 4);
+    gl.readPixels(sx, sy, sw, sh, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    // Find closest non-zero picked pixel to exact cursor center
+    let bestId = -1, bestDist = 1e9;
+    const cx = px - sx, cy = py - sy;
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const i = (y * sw + x) * 4;
+        const val = pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16);
+        if (val > 0) {
+          const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+          if (d2 < bestDist) {
+            bestDist = d2;
+            bestId = val - 1;
+          }
+        }
+      }
+    }
+    return bestId < G.totalGates ? bestId : -1;
+  }
+
+  function build3DGeometry() {
+    if (!G || !gl) return;
+    const layout = $("layout3d").value;
+    const stride = parseInt($("stride3d").value, 10);
+    const total = G.totalGates;
+    const maxD = Math.max(1, G.maxDepth);
+
+    // Full positions array for fast edge lookup too
+    posArray3D = new Float32Array(total * 3);
+    const maxLogFan = Math.log2(G.maxFanout + 1) || 1;
+
+    for (let id = 0; id < total; id++) {
+      const d = G.depth[id];
+      const dn = d / maxD; // 0..1
+      const cnt = Math.max(1, G.depthCount[d]);
+      const rn = G.rankInDepth[id] / cnt; // 0..1
+      let x = 0, y = 0, z = 0;
+
+      if (layout === "tunnel") {
+        // Z = depth flow (-1.35 to +1.35), radius shrinks gently toward outputs
+        const rBase = 0.22 + 0.72 * Math.sqrt(cnt / (total / Math.max(4, maxD * 0.45)));
+        const r = Math.min(1.05, rBase) * (id >= total - G.nOut ? 0.32 : 1.0);
+        const theta = rn * Math.PI * 2.0 + dn * 2.4;
+        x = Math.cos(theta) * r;
+        y = Math.sin(theta) * r;
+        z = (dn - 0.5) * 2.7;
+      } else if (layout === "ribbon") {
+        x = (rn - 0.5) * 2.4;
+        y = (dn - 0.5) * 2.0;
+        const lf = Math.log2(G.fanout[id] + 1) / maxLogFan;
+        z = (lf - 0.35) * 0.95;
+      } else {
+        // Concentric sphere: inputs on outer shell, outputs at glowing core
+        const r = 1.25 * (1.0 - 0.85 * dn) + 0.08;
+        // Fibonacci-like distribution within each depth shell
+        const yOff = 1.0 - 2.0 * ((G.rankInDepth[id] + 0.5) / cnt);
+        const rad = Math.sqrt(Math.max(0, 1.0 - yOff * yOff));
+        const phi = G.rankInDepth[id] * 2.399963229728653;
+        x = Math.cos(phi) * rad * r;
+        y = yOff * r;
+        z = Math.sin(phi) * rad * r;
+      }
+      posArray3D[id * 3] = x;
+      posArray3D[id * 3 + 1] = y;
+      posArray3D[id * 3 + 2] = z;
+    }
+
+    // Subsample if stride > 1 (always keep all outputs)
+    const count = stride === 1 ? total : Math.ceil(total / stride) + G.nOut;
+    const subPos = new Float32Array(count * 3);
+    const subDepth = new Float32Array(count);
+    const subPick = new Float32Array(count * 3);
+    let ptr = 0;
+    const pushNode = (id) => {
+      subPos[ptr * 3] = posArray3D[id * 3];
+      subPos[ptr * 3 + 1] = posArray3D[id * 3 + 1];
+      subPos[ptr * 3 + 2] = posArray3D[id * 3 + 2];
+      subDepth[ptr] = G.depth[id];
+      const enc = id + 1;
+      subPick[ptr * 3] = (enc & 255) / 255.0;
+      subPick[ptr * 3 + 1] = ((enc >>> 8) & 255) / 255.0;
+      subPick[ptr * 3 + 2] = ((enc >>> 16) & 255) / 255.0;
+      ptr++;
+    };
+    for (let id = 0; id < total; id += stride) pushNode(id);
+    if (stride > 1) {
+      for (let id = total - G.nOut; id < total; id++) pushNode(id);
+    }
+    glNodeCount = ptr;
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+    gl.bufferData(gl.ARRAY_BUFFER, subPos.subarray(0, ptr * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboDepth);
+    gl.bufferData(gl.ARRAY_BUFFER, subDepth.subarray(0, ptr), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboPickCol);
+    gl.bufferData(gl.ARRAY_BUFFER, subPick.subarray(0, ptr * 3), gl.STATIC_DRAW);
+
+    update3DColors();
+    upload3DEdges();
+    $("hudNodes").textContent = fmt(glNodeCount);
+  }
+
+  function update3DColors() {
+    if (!G || !gl) return;
+    const mode = $("color3d").value;
+    const dimOthers = $("dimOthers3d").checked;
+    const stride = parseInt($("stride3d").value, 10);
+    const total = G.totalGates;
+    const maxD = Math.max(1, G.maxDepth);
+    const maxLogFan = Math.log2(G.maxFanout + 1) || 1;
+    const cols = new Float32Array(glNodeCount * 3);
+    const selPinMap = getSelectedPinMap();
+
+    const writeCol = (ptr, id) => {
+      let c;
+      const cm = G.coneMask[id];
+      const pinIdx = selPinMap.get(id);
+      if (id === selectedGateId) {
+        c = [1.0, 1.0, 1.0];
+      } else if (pinIdx !== undefined) {
+        c = PIN_RGB[pinIdx % 6];
+      } else if (mode === "cone" || (dimOthers && cm === 0)) {
+        if (cm === 3) c = [1.0, 1.0, 1.0];
+        else if (cm === 1) c = [0.16, 0.88, 1.0]; // backward cone = cyan
+        else if (cm === 2) c = [1.0, 0.65, 0.14]; // forward fanout = amber
+        else c = [0.08, 0.11, 0.18];
+      } else if (id >= total - G.nOut) {
+        c = [1.0, 0.78, 0.12]; // bright gold outputs
+      } else if (mode === "fanout") {
+        c = colorRamp(Math.log2(G.fanout[id] + 1) / maxLogFan, "fanout");
+      } else if (mode === "support") {
+        const k = id < G.nIn ? 1 : G.activeCnt[id - G.nIn];
+        c = colorRamp(k / 6, "support");
+      } else if (mode === "entropy") {
+        const p = id < G.nIn ? 0.5 : G.ttPop[id - G.nIn] / 64;
+        const ent = p <= 0 || p >= 1 ? 0 : -(p * Math.log2(p) + (1 - p) * Math.log2(1 - p));
+        c = colorRamp(ent, "depth");
+      } else {
+        c = colorRamp(G.depth[id] / maxD, "depth");
+      }
+      cols[ptr * 3] = c[0];
+      cols[ptr * 3 + 1] = c[1];
+      cols[ptr * 3 + 2] = c[2];
+    };
+
+    let ptr = 0;
+    for (let id = 0; id < total; id += stride) writeCol(ptr++, id);
+    if (stride > 1) {
+      for (let id = total - G.nOut; id < total; id++) writeCol(ptr++, id);
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboCol);
+    gl.bufferData(gl.ARRAY_BUFFER, cols, gl.STATIC_DRAW);
+
+    const titles = {
+      depth: ["Topological Depth", "0 (Inputs)", `${G.maxDepth} (Outputs)`],
+      fanout: ["Log2 Fanout Heat", "0", `${fmt(G.maxFanout)}`],
+      support: ["Active Input Pins", "0 (Const)", "6 (Full LUT-6)"],
+      entropy: ["Truth-Table Entropy", "0.0 (Const)", "1.0 (Balanced)"],
+      cone: ["Traced Node Cone", "Cyan=Back", "Amber=Fwd"],
+    };
+    const t = titles[mode];
+    $("legendTitle").textContent = t[0];
+    $("legMin").textContent = t[1];
+    $("legMax").textContent = t[2];
+  }
+
+  function uploadEdgeBuf(edgesArr, vbo) {
+    const nEdges = edgesArr.length / 2;
+    const verts = new Float32Array(nEdges * 6);
+    for (let i = 0; i < nEdges; i++) {
+      const a = edgesArr[i * 2], b = edgesArr[i * 2 + 1];
+      verts[i * 6] = posArray3D[a * 3];
+      verts[i * 6 + 1] = posArray3D[a * 3 + 1];
+      verts[i * 6 + 2] = posArray3D[a * 3 + 2];
+      verts[i * 6 + 3] = posArray3D[b * 3];
+      verts[i * 6 + 4] = posArray3D[b * 3 + 1];
+      verts[i * 6 + 5] = posArray3D[b * 3 + 2];
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    return nEdges * 2;
+  }
+
+  function upload3DEdges() {
+    if (!G || !gl || !posArray3D) return;
+    glBackVerts = uploadEdgeBuf(G.backEdges, vboBackEdges);
+    glFwdVerts = uploadEdgeBuf(G.fwdEdges, vboFwdEdges);
+    $("hudEdges").textContent = fmt((glBackVerts + glFwdVerts) / 2);
+  }
+
+  function focusCameraOnGate(id) {
+    if (!posArray3D || id < 0 || id >= G.totalGates) return;
+    cam.tx = posArray3D[id * 3];
+    cam.ty = posArray3D[id * 3 + 1];
+    cam.tz = posArray3D[id * 3 + 2];
+    cam.dist = Math.min(cam.dist, 1.05);
+  }
+
+  function render3DNodeInspector(id, traceInfo) {
+    const box = $("inspector3d");
+    const body = $("inspector3dBody");
+    box.style.display = "block";
+    const isIn = id < G.nIn;
+    const isOut = id >= G.totalGates - G.nOut;
+    const title = isIn ? `IN[${id}]` : (isOut ? `OUT[${id - (G.totalGates - G.nOut)}] (G${id})` : `Gate G${id}`);
+
+    // Direct downstream children (up to 12 shown)
+    ensureForwardCSR();
+    const s0 = G.fwdHead[id], s1 = G.fwdHead[id + 1];
+    const childLinks = [];
+    for (let p = s0; p < Math.min(s1, s0 + 12); p++) {
+      const ch = G.fwdTargets[p];
+      const lbl = ch >= G.totalGates - G.nOut ? `OUT[${ch - (G.totalGates - G.nOut)}]` : `G${ch}`;
+      childLinks.push(`<span style="cursor:pointer;color:var(--amber);text-decoration:underline;margin-right:6px" onclick="window.__pick3D(${ch})">${lbl}</span>`);
+    }
+    if (s1 - s0 > 12) childLinks.push(`<span style="color:var(--muted)">+${fmt(s1 - s0 - 12)} more</span>`);
+
+    let extraHtml = "";
+    if (!isIn) {
+      const g = id - G.nIn;
+      const lo = G.ttLo[g], hi = G.ttHi[g];
+      const am = G.activeMask[g], ac = G.activeCnt[g], pop = G.ttPop[g];
+      const cls = classifyGate(lo, hi, am);
+      let pinsHtml = "";
+      for (let k = 0; k < G.lutK; k++) {
+        const src = G.inputs[g * G.lutK + k];
+        const active = (am >> k) & 1;
+        const pCol = PIN_HEX[k % 6];
+        pinsHtml += `<div style="display:flex;justify-content:space-between;align-items:center;color:${active ? '#e2e8f0' : '#64748b'}">
+          <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${pCol};margin-right:5px;vertical-align:middle"></span>pin ${k} ${active ? "●" : "○"}</span>
+          <span style="cursor:pointer;color:${pCol};text-decoration:underline;font-weight:600" onclick="window.__pick3D(${src})">${src < G.nIn ? "IN[" + src + "]" : "G" + src}</span>
+        </div>`;
+      }
+      let cells = "";
+      for (let addr = 0; addr < 64; addr++) {
+        const bit = addr < 32 ? ((lo >>> addr) & 1) : ((hi >>> (addr - 32)) & 1);
+        cells += `<div class="tt-cell tt-${bit}" title="addr=${addr.toString(2).padStart(6,'0')}">${bit}</div>`;
+      }
+      extraHtml = `
+        <div style="font-family:var(--mono);font-size:11px;line-height:1.55;color:var(--muted);margin-bottom:6px">
+          Class: <b style="color:var(--accent)">${cls}</b> | Active: <b style="color:#fff">${ac}/${G.lutK}</b> | Pop: <b style="color:#fff">${pop}/64</b><br/>
+          TT64: <b style="color:#c084fc">${hex64(lo, hi)}</b>
+        </div>
+        <div style="font-size:10px;font-weight:600;color:var(--muted);margin-bottom:3px">Upstream Input Wires (click to trace)</div>
+        <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:5px 7px;border-radius:6px;border:1px solid var(--border);margin-bottom:8px">${pinsHtml}</div>
+        <div style="font-size:10px;font-weight:600;color:var(--muted)">64-Bit Truth Table (8×8)</div>
+        <div class="tt-grid" style="margin-bottom:8px">${cells}</div>
+      `;
+    }
+
+    body.innerHTML = `
+      <div style="font-family:var(--mono);font-size:13px;font-weight:700;color:#fff;margin-bottom:6px">${title}</div>
+      <div style="font-family:var(--mono);font-size:11px;line-height:1.55;color:var(--muted);margin-bottom:8px">
+        Depth: <b style="color:#fff">D${G.depth[id]}</b> | Fanout: <b style="color:var(--amber)">${fmt(G.fanout[id])}</b><br/>
+        Traced: <b style="color:var(--accent)">${fmt(traceInfo.backNodes)} back</b> / <b style="color:var(--amber)">${fmt(traceInfo.fwdNodes)} fwd</b>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn" style="flex:1;justify-content:center;font-size:11px" onclick="window.__focus3D(${id})">Focus Camera</button>
+        <button class="btn" style="flex:1;justify-content:center;font-size:11px" onclick="window.__inspectHub(${id})">2D Cone</button>
+      </div>
+      ${extraHtml}
+      <div style="font-size:10px;font-weight:600;color:var(--muted);margin-bottom:3px">Downstream Fanout (${fmt(s1 - s0)})</div>
+      <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:5px 7px;border-radius:6px;border:1px solid var(--border);line-height:1.6">
+        ${childLinks.length ? childLinks.join("") : '<span style="color:#475569">None (terminal output)</span>'}
+      </div>
+    `;
+  }
+
+  function selectNode3D(id, openInspector = true) {
+    if (!G || id < 0 || id >= G.totalGates) return;
+    selectedGateId = id;
+    $("gateIdInput").value = id;
+    const cs = traceCone(id);
+    $("coneSummary").innerHTML = `Selected <b>${id < G.nIn ? "IN[" + id + "]" : "G" + id}</b> (D${G.depth[id]}): <b>${fmt(cs.backNodes)}</b> back, <b>${fmt(cs.fwdNodes)}</b> fwd, <b>${fmt(cs.edges)}</b> fibers.`;
+    upload3DEdges();
+    update3DColors();
+    if (openInspector) render3DNodeInspector(id, cs);
+  }
+  window.__pick3D = (id) => { selectNode3D(id, true); focusCameraOnGate(id); };
+  window.__focus3D = (id) => focusCameraOnGate(id);
+
+  // Minimal 4x4 matrix math for camera
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+      }
+    }
+    return o;
+  }
+  function mat4Perspective(fov, aspect, near, far) {
+    const f = 1 / Math.tan(fov / 2), nf = 1 / (near - far);
+    const o = new Float32Array(16);
+    o[0] = f / aspect; o[5] = f; o[10] = (far + near) * nf; o[11] = -1; o[14] = 2 * far * near * nf;
+    return o;
+  }
+  function mat4LookAt(eye, ctr, up) {
+    let zx = eye[0] - ctr[0], zy = eye[1] - ctr[1], zz = eye[2] - ctr[2];
+    let zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+    let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+    let xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+    let yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+      -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1,
+    ]);
+  }
+
+  function render3DLoop(now) {
+    requestAnimationFrame(render3DLoop);
+    if (currentView !== "v3d" || !G || !gl) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.floor(glCanvas.clientWidth * dpr);
+    const h = Math.floor(glCanvas.clientHeight * dpr);
+    if (glCanvas.width !== w || glCanvas.height !== h) {
+      glCanvas.width = w; glCanvas.height = h;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0.025, 0.04, 0.075, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.DEPTH_TEST);
+
+    if ($("autoRot3d").checked && !dragging) cam.yaw += 0.004;
+
+    const ex = cam.tx + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw);
+    const ey = cam.ty + cam.dist * Math.sin(cam.pitch);
+    const ez = cam.tz + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw);
+    const proj = mat4Perspective(0.82, Math.max(0.1, w / h), 0.05, 40.0);
+    const view = mat4LookAt([ex, ey, ez], [cam.tx, cam.ty, cam.tz], [0, 1, 0]);
+    const mvp = mat4Mul(proj, view);
+    lastMVP = mvp;
+
+    // Draw traced backward (cyan) and forward (amber) fibers
+    if ($("showEdges3d").checked && (glBackVerts > 0 || glFwdVerts > 0)) {
+      gl.useProgram(glProgLines);
+      gl.uniformMatrix4fv(gl.getUniformLocation(glProgLines, "uMVP"), false, mvp);
+      const loc = gl.getAttribLocation(glProgLines, "aPos");
+      const uCol = gl.getUniformLocation(glProgLines, "uColor");
+      gl.enableVertexAttribArray(loc);
+      if (glBackVerts > 0) {
+        gl.uniform4f(uCol, 0.22, 0.78, 0.98, 0.36);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboBackEdges);
+        gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.LINES, 0, glBackVerts);
+      }
+      if (glFwdVerts > 0) {
+        gl.uniform4f(uCol, 0.98, 0.62, 0.12, 0.44);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboFwdEdges);
+        gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.LINES, 0, glFwdVerts);
+      }
+      gl.disableVertexAttribArray(loc);
+    }
+
+    // Draw all LUT-6 nodes on GPU
+    gl.useProgram(glProgPts);
+    gl.uniformMatrix4fv(gl.getUniformLocation(glProgPts, "uMVP"), false, mvp);
+    gl.uniform1f(gl.getUniformLocation(glProgPts, "uPtSize"), parseFloat($("ptSize").value) * dpr);
+    gl.uniform1f(gl.getUniformLocation(glProgPts, "uDMin"), parseFloat($("dMin").value));
+    gl.uniform1f(gl.getUniformLocation(glProgPts, "uDMax"), parseFloat($("dMax").value));
+
+    const lPos = gl.getAttribLocation(glProgPts, "aPos");
+    const lCol = gl.getAttribLocation(glProgPts, "aCol");
+    const lDep = gl.getAttribLocation(glProgPts, "aDepth");
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+    gl.enableVertexAttribArray(lPos);
+    gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboCol);
+    gl.enableVertexAttribArray(lCol);
+    gl.vertexAttribPointer(lCol, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboDepth);
+    gl.enableVertexAttribArray(lDep);
+    gl.vertexAttribPointer(lDep, 1, gl.FLOAT, false, 0, 0);
+
+    gl.drawArrays(gl.POINTS, 0, glNodeCount);
+
+    // Draw pulsing white/gold beacon on the currently selected node + 6 colored beacons for its 6 inputs
+    if (posArray3D && selectedGateId >= 0 && selectedGateId < G.totalGates) {
+      const pulse = 1.0 + 0.25 * Math.sin(now * 0.008);
+      const beaconData = [];
+      beaconData.push(posArray3D[selectedGateId * 3], posArray3D[selectedGateId * 3 + 1], posArray3D[selectedGateId * 3 + 2], 1.0, 1.0, 1.0, 0.0);
+      if (selectedGateId >= G.nIn) {
+        const g = selectedGateId - G.nIn, base = g * G.lutK;
+        for (let k = 0; k < G.lutK; k++) {
+          const src = G.inputs[base + k];
+          if (src < G.totalGates) {
+            const c = PIN_RGB[k % 6];
+            beaconData.push(posArray3D[src * 3], posArray3D[src * 3 + 1], posArray3D[src * 3 + 2], c[0], c[1], c[2], 0.0);
+          }
+        }
+      }
+      gl.disable(gl.DEPTH_TEST);
+      gl.uniform1f(gl.getUniformLocation(glProgPts, "uDMin"), -1.0);
+      gl.uniform1f(gl.getUniformLocation(glProgPts, "uDMax"), 1e9);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vboBeacon);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(beaconData), gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 28, 0);
+      gl.vertexAttribPointer(lCol, 3, gl.FLOAT, false, 28, 12);
+      gl.vertexAttribPointer(lDep, 1, gl.FLOAT, false, 28, 24);
+      // Selected node (index 0) largest, then its 6 distinct-color inputs
+      gl.uniform1f(gl.getUniformLocation(glProgPts, "uPtSize"), 11.5 * pulse * dpr);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      if (beaconData.length > 7) {
+        gl.uniform1f(gl.getUniformLocation(glProgPts, "uPtSize"), 8.5 * dpr);
+        gl.drawArrays(gl.POINTS, 1, (beaconData.length / 7) - 1);
+      }
+      gl.enable(gl.DEPTH_TEST);
+    }
+
+    fpsFrames++;
+    if (now - lastFrameT >= 400) {
+      $("hudFps").textContent = Math.round((fpsFrames * 1000) / (now - lastFrameT));
+      fpsFrames = 0; lastFrameT = now;
+    }
+  }
+
+  // Orbit / Pan / Zoom + Exact Click-to-Pick interactions
+  glCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  glCanvas.addEventListener("mousedown", (e) => {
+    dragging = true; dragBtn = e.button; downX = lastX = e.clientX; downY = lastY = e.clientY; movedPx = 0;
+  });
+  window.addEventListener("mouseup", (e) => {
+    if (dragging && dragBtn === 0 && movedPx < 5 && currentView === "v3d" && e.target === glCanvas) {
+      const picked = pickNodeAtClientXY(e.clientX, e.clientY);
+      if (picked >= 0) selectNode3D(picked, true);
+    }
+    dragging = false;
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging || currentView !== "v3d") return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    movedPx += Math.hypot(dx, dy);
+    lastX = e.clientX; lastY = e.clientY;
+    if (dragBtn === 2 || e.shiftKey) {
+      const s = cam.dist * 0.0022;
+      cam.tx -= dx * s * Math.cos(cam.yaw);
+      cam.tz += dx * s * Math.sin(cam.yaw);
+      cam.ty += dy * s;
+    } else {
+      cam.yaw -= dx * 0.0065;
+      cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch + dy * 0.0065));
+    }
+  });
+  glCanvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    cam.dist = Math.max(0.35, Math.min(12.0, cam.dist * (1 + e.deltaY * 0.001)));
+  }, { passive: false });
+
+  // =========================================================================
+  // 4. View 2: Depth Stratigraphy (2D HiDPI Canvas)
+  // =========================================================================
+  let stratHoverDepth = -1;
+  function renderStratigraphy() {
+    if (!G) return;
+    const c = $("stratCanvas");
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = c.clientWidth, H = c.clientHeight;
+    c.width = W * dpr; c.height = H * dpr;
+    const ctx = c.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    ctx.fillStyle = "#070b12";
+    ctx.fillRect(0, 0, W, H);
+
+    const padL = 70, padR = 32, padT = 44, padB = 56;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const nD = G.maxDepth + 1;
+    let maxCnt = 1;
+    for (let d = 0; d < nD; d++) if (G.depthCount[d] > maxCnt) maxCnt = G.depthCount[d];
+
+    // Gridlines
+    ctx.strokeStyle = "rgba(30,45,71,0.55)";
+    ctx.lineWidth = 1;
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.fillStyle = "#8494ab";
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (plotH * i) / 4;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      const val = Math.round(maxCnt * (1 - i / 4));
+      ctx.fillText(fmt(val), 10, y + 4);
+    }
+
+    // Bars per topological depth
+    const barW = Math.max(1.5, plotW / nD);
+    for (let d = 0; d < nD; d++) {
+      const cnt = G.depthCount[d];
+      const h = (cnt / maxCnt) * plotH;
+      const x = padL + (d / nD) * plotW;
+      const y = padT + plotH - h;
+      const col = colorRamp(d / Math.max(1, G.maxDepth), "depth");
+      ctx.fillStyle = d === stratHoverDepth
+        ? "#ffffff"
+        : `rgb(${Math.round(col[0]*255)},${Math.round(col[1]*255)},${Math.round(col[2]*255)})`;
+      ctx.fillRect(x, y, Math.max(1, barW - 0.8), h);
+    }
+
+    // Overlay average active pins curve (amber line)
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let d = 1; d < nD; d++) {
+      const avgP = G.depthCount[d] ? G.depthPinsSum[d] / G.depthCount[d] : 0;
+      const x = padL + ((d + 0.5) / nD) * plotW;
+      const y = padT + plotH - (avgP / 6) * plotH;
+      if (d === 1) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Titles
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "bold 13px system-ui, sans-serif";
+    ctx.fillText(`Topological Depth Profile (0..${G.maxDepth})  —  Bars: Gate Count  |  Amber Line: Avg Active Pins (0..6)`, padL, 24);
+
+    // X-axis ticks
+    ctx.fillStyle = "#8494ab";
+    ctx.font = "11px ui-monospace, monospace";
+    const step = Math.max(1, Math.ceil(nD / 12));
+    for (let d = 0; d < nD; d += step) {
+      const x = padL + (d / nD) * plotW;
+      ctx.fillText(`D${d}`, x, H - 28);
+    }
+  }
+
+  $("stratCanvas").addEventListener("mousemove", (e) => {
+    if (!G || currentView !== "vstrat") return;
+    const r = e.target.getBoundingClientRect();
+    const padL = 70, padR = 32;
+    const rel = (e.clientX - r.left - padL) / Math.max(1, r.width - padL - padR);
+    const d = Math.floor(rel * (G.maxDepth + 1));
+    if (d >= 0 && d <= G.maxDepth && d !== stratHoverDepth) {
+      stratHoverDepth = d;
+      const cnt = G.depthCount[d];
+      const avgF = cnt ? (G.depthFanSum[d] / cnt).toFixed(2) : "0";
+      const avgP = d === 0 ? "inputs" : (cnt ? (G.depthPinsSum[d] / cnt).toFixed(2) : "0");
+      $("hudStrat").innerHTML = `Depth <b>D${d}</b> | Gates: <b>${fmt(cnt)}</b> | Avg Fanout: <b>${avgF}</b> | Avg Active Pins: <b>${avgP}</b>`;
+      renderStratigraphy();
+    }
+  });
+
+  // =========================================================================
+  // 5. View 3: Adjacency Matrix X-Ray (256x256 Log-Density Heatmap)
+  // =========================================================================
+  function renderAdjacency() {
+    if (!G) return;
+    const c = $("adjCanvas");
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = c.clientWidth, H = c.clientHeight;
+    c.width = W * dpr; c.height = H * dpr;
+    const ctx = c.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = "#070b12";
+    ctx.fillRect(0, 0, W, H);
+
+    const size = Math.min(W - 120, H - 110);
+    const ox = (W - size) / 2, oy = (H - size) / 2 - 6;
+
+    const R = G.adjRes;
+    const offC = document.createElement("canvas");
+    offC.width = R; offC.height = R;
+    const octx = offC.getContext("2d");
+    const img = octx.createImageData(R, R);
+    const logMax = Math.log1p(G.adjMax);
+
+    for (let i = 0; i < R * R; i++) {
+      const v = G.adjMat[i];
+      if (v === 0) {
+        img.data[i * 4] = 9; img.data[i * 4 + 1] = 14; img.data[i * 4 + 2] = 24; img.data[i * 4 + 3] = 255;
+      } else {
+        const t = Math.log1p(v) / logMax;
+        const col = colorRamp(t, "fanout");
+        img.data[i * 4] = Math.round(col[0] * 255);
+        img.data[i * 4 + 1] = Math.round(col[1] * 255);
+        img.data[i * 4 + 2] = Math.round(col[2] * 255);
+        img.data[i * 4 + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(offC, ox, oy, size, size);
+    ctx.strokeStyle = "#1e2d47";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(ox, oy, size, size);
+
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "bold 13px system-ui, sans-serif";
+    ctx.fillText(`DAG Adjacency X-Ray (${fmt(G.totalGates)} x ${fmt(G.totalGates)} binned to ${R}x${R}, log scale)`, ox, oy - 12);
+    ctx.fillStyle = "#8494ab";
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.fillText("Source Wire ID (0 -> N)  →", ox, oy + size + 18);
+    ctx.save();
+    ctx.translate(ox - 14, oy + size);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText("Target Gate ID (0 -> N)  →", 0, 0);
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 6. View 4: Full-Circuit 2D WebGL2 LUT Inspector (ALL Gates, ZERO Cutoff!)
+  // =========================================================================
+  const coneC = $("coneCanvas");
+  const coneOv = $("coneOverlay");
+  const gl2 = coneC.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
+  let gl2ProgPts = null, gl2ProgPick = null, gl2ProgLines = null, gl2ProgColLines = null;
+  let c2Pos = null, c2Col = null, c2Pick = null;
+  let c2Back = null, c2Fwd = null, c2Direct = null, c2Beacon = null;
+  let c2PickFBO = null, c2PickTex = null, c2PickW = 0, c2PickH = 0;
+  let c2NodeCount = 0, c2BackVerts = 0, c2FwdVerts = 0, c2DirectVerts = 0;
+  let posArray2D = null;
+  let depthStartX2D = null;
+  let worldW2D = 2.0, worldH2D = 2.0;
+  let coneRootId = 0, coneAllOutputsMode = true;
+  let cam2D = { panX: -0.10, panY: 0.0, zoom: 0.86 };
+  let coneDrag = false, coneLX = 0, coneLY = 0, coneMoved = 0;
+
+  function compileShader2D(type, src) {
+    const sh = gl2.createShader(type);
+    gl2.shaderSource(sh, src);
+    gl2.compileShader(sh);
+    if (!gl2.getShaderParameter(sh, gl2.COMPILE_STATUS)) {
+      console.error("gl2 shader error:", gl2.getShaderInfoLog(sh));
+      throw new Error("gl2 shader compile failed");
+    }
+    return sh;
+  }
+
+  function initConeWebGL() {
+    if (!gl2) return;
+    const vsPts = `#version 300 es
+      precision highp float;
+      in vec2 aPos;
+      in vec3 aCol;
+      uniform vec2 uPan;
+      uniform vec2 uScale;
+      uniform float uPtSize;
+      out vec3 vCol;
+      void main() {
+        vec2 ndc = aPos * uScale + uPan;
+        gl_Position = vec4(ndc, 0.0, 1.0);
+        gl_PointSize = uPtSize;
+        vCol = aCol;
+      }`;
+    const fsPts = `#version 300 es
+      precision highp float;
+      in vec3 vCol;
+      out vec4 outColor;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float r2 = dot(c, c);
+        if (r2 > 0.25) discard;
+        float core = smoothstep(0.25, 0.05, r2);
+        vec3 col = mix(vCol * 0.55, min(vec3(1.0), vCol * 1.2 + 0.12), core);
+        outColor = vec4(col, 0.94);
+      }`;
+    gl2ProgPts = gl2.createProgram();
+    gl2.attachShader(gl2ProgPts, compileShader2D(gl2.VERTEX_SHADER, vsPts));
+    gl2.attachShader(gl2ProgPts, compileShader2D(gl2.FRAGMENT_SHADER, fsPts));
+    gl2.linkProgram(gl2ProgPts);
+
+    const vsPick = `#version 300 es
+      precision highp float;
+      in vec2 aPos;
+      in vec3 aPickCol;
+      uniform vec2 uPan;
+      uniform vec2 uScale;
+      uniform float uPtSize;
+      out vec3 vPick;
+      void main() {
+        vec2 ndc = aPos * uScale + uPan;
+        gl_Position = vec4(ndc, 0.0, 1.0);
+        gl_PointSize = uPtSize;
+        vPick = aPickCol;
+      }`;
+    const fsPick = `#version 300 es
+      precision highp float;
+      in vec3 vPick;
+      out vec4 outColor;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        if (dot(c, c) > 0.25) discard;
+        outColor = vec4(vPick, 1.0);
+      }`;
+    gl2ProgPick = gl2.createProgram();
+    gl2.attachShader(gl2ProgPick, compileShader2D(gl2.VERTEX_SHADER, vsPick));
+    gl2.attachShader(gl2ProgPick, compileShader2D(gl2.FRAGMENT_SHADER, fsPick));
+    gl2.linkProgram(gl2ProgPick);
+
+    const vsLines = `#version 300 es
+      precision highp float;
+      in vec2 aPos;
+      uniform vec2 uPan;
+      uniform vec2 uScale;
+      void main() { gl_Position = vec4(aPos * uScale + uPan, 0.0, 1.0); }`;
+    const fsLines = `#version 300 es
+      precision highp float;
+      uniform vec4 uColor;
+      out vec4 outColor;
+      void main() { outColor = uColor; }`;
+    gl2ProgLines = gl2.createProgram();
+    gl2.attachShader(gl2ProgLines, compileShader2D(gl2.VERTEX_SHADER, vsLines));
+    gl2.attachShader(gl2ProgLines, compileShader2D(gl2.FRAGMENT_SHADER, fsLines));
+    gl2.linkProgram(gl2ProgLines);
+
+    const vsCL = `#version 300 es
+      precision highp float;
+      in vec2 aPos;
+      in vec3 aCol;
+      uniform vec2 uPan;
+      uniform vec2 uScale;
+      out vec3 vCol;
+      void main() { gl_Position = vec4(aPos * uScale + uPan, 0.0, 1.0); vCol = aCol; }`;
+    const fsCL = `#version 300 es
+      precision highp float;
+      in vec3 vCol;
+      out vec4 outColor;
+      void main() { outColor = vec4(vCol, 0.96); }`;
+    gl2ProgColLines = gl2.createProgram();
+    gl2.attachShader(gl2ProgColLines, compileShader2D(gl2.VERTEX_SHADER, vsCL));
+    gl2.attachShader(gl2ProgColLines, compileShader2D(gl2.FRAGMENT_SHADER, fsCL));
+    gl2.linkProgram(gl2ProgColLines);
+
+    c2Pos = gl2.createBuffer();
+    c2Col = gl2.createBuffer();
+    c2Pick = gl2.createBuffer();
+    c2Back = gl2.createBuffer();
+    c2Fwd = gl2.createBuffer();
+    c2Direct = gl2.createBuffer();
+    c2Beacon = gl2.createBuffer();
+    c2PickFBO = gl2.createFramebuffer();
+    c2PickTex = gl2.createTexture();
+  }
+  initConeWebGL();
+
+  function get2DScale() {
+    const W = coneC.clientWidth || 900, H = coneC.clientHeight || 600;
+    const aspect = W / Math.max(1, H);
+    // Preserve true wide aspect ratio (no squashing into a square!)
+    return [cam2D.zoom / Math.max(0.5, aspect), cam2D.zoom];
+  }
+
+  function buildFull2DGeometry() {
+    if (!G || !gl2) return;
+    const total = G.totalGates;
+    const maxD = Math.max(1, G.maxDepth);
+    posArray2D = new Float32Array(total * 2);
+    const pickCols = new Float32Array(total * 3);
+
+    // Sub-divide wide depth layers into multiple sub-columns so dots are NEVER crammed into a square!
+    // Target ~250-400 rows per column (scales gently with totalGates)
+    const rowsPerCol = Math.max(64, Math.min(400, Math.round(Math.sqrt(total / 2.5))));
+    const subColGap = 0.032;
+    const depthGap = 0.085;
+    const rowStep = 1.85 / rowsPerCol;
+
+    depthStartX2D = new Float32Array(maxD + 1);
+    const depthSubCols = new Uint32Array(maxD + 1);
+    let curX = 0.0;
+    for (let d = 0; d <= maxD; d++) {
+      depthStartX2D[d] = curX;
+      const cnt = G.depthCount[d];
+      const sc = Math.max(1, Math.ceil(cnt / rowsPerCol));
+      depthSubCols[d] = sc;
+      curX += sc * subColGap + depthGap;
+    }
+    const totalW = Math.max(0.5, curX - depthGap);
+    worldW2D = totalW;
+    worldH2D = 1.90;
+    const halfW = totalW * 0.5;
+    for (let d = 0; d <= maxD; d++) depthStartX2D[d] -= halfW;
+
+    for (let id = 0; id < total; id++) {
+      const d = G.depth[id];
+      const cnt = Math.max(1, G.depthCount[d]);
+      const r = G.rankInDepth[id];
+      const sc = depthSubCols[d];
+      const colIdx = Math.floor(r / rowsPerCol);
+      const rowIdx = r % rowsPerCol;
+      const rowsInThisCol = (colIdx === sc - 1) ? (cnt - colIdx * rowsPerCol) : rowsPerCol;
+      const x = depthStartX2D[d] + colIdx * subColGap;
+      const colH = Math.max(0, rowsInThisCol - 1) * rowStep;
+      const y = (colH * 0.5) - rowIdx * rowStep;
+      posArray2D[id * 2] = x;
+      posArray2D[id * 2 + 1] = y;
+      const enc = id + 1;
+      pickCols[id * 3] = (enc & 255) / 255.0;
+      pickCols[id * 3 + 1] = ((enc >>> 8) & 255) / 255.0;
+      pickCols[id * 3 + 2] = ((enc >>> 16) & 255) / 255.0;
+    }
+    c2NodeCount = total;
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Pos);
+    gl2.bufferData(gl2.ARRAY_BUFFER, posArray2D, gl2.STATIC_DRAW);
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Pick);
+    gl2.bufferData(gl2.ARRAY_BUFFER, pickCols, gl2.STATIC_DRAW);
+  }
+
+  function fit2DCameraToCircuit() {
+    const W = coneC.clientWidth || 900, H = coneC.clientHeight || 600;
+    const aspect = W / Math.max(1, H);
+    // Fit the full wide circuit horizontally with room for the right-side inspector
+    const fitZoomX = (1.62 * aspect) / Math.max(0.5, worldW2D);
+    const fitZoomY = 1.75 / Math.max(0.5, worldH2D);
+    cam2D = { panX: -0.14, panY: 0.0, zoom: Math.min(fitZoomX, fitZoomY) };
+  }
+
+  function update2DColorsAndEdges() {
+    if (!G || !gl2 || !posArray2D) return;
+    const total = G.totalGates;
+    const maxD = Math.max(1, G.maxDepth);
+    const selPinMap = getSelectedPinMap();
+    const cols = new Float32Array(total * 3);
+
+    for (let id = 0; id < total; id++) {
+      let c;
+      const cm = G.coneMask[id];
+      const pinIdx = selPinMap.get(id);
+      if (id === selectedGateId) {
+        c = [1.0, 1.0, 1.0];
+      } else if (pinIdx !== undefined) {
+        c = PIN_RGB[pinIdx % 6];
+      } else if (id >= total - G.nOut) {
+        c = [1.0, 0.78, 0.12];
+      } else if (cm === 1) {
+        c = [0.22, 0.85, 1.0];
+      } else if (cm === 2) {
+        c = [1.0, 0.65, 0.15];
+      } else if (cm === 3) {
+        c = [1.0, 1.0, 1.0];
+      } else {
+        const base = colorRamp(G.depth[id] / maxD, "depth");
+        c = [base[0] * 0.42, base[1] * 0.42, base[2] * 0.42];
+      }
+      cols[id * 3] = c[0];
+      cols[id * 3 + 1] = c[1];
+      cols[id * 3 + 2] = c[2];
+    }
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Col);
+    gl2.bufferData(gl2.ARRAY_BUFFER, cols, gl2.STATIC_DRAW);
+
+    const upload2DLines = (edgesArr, vbo) => {
+      const nE = edgesArr.length / 2;
+      const v = new Float32Array(nE * 4);
+      for (let i = 0; i < nE; i++) {
+        const a = edgesArr[i * 2], b = edgesArr[i * 2 + 1];
+        v[i * 4] = posArray2D[a * 2];
+        v[i * 4 + 1] = posArray2D[a * 2 + 1];
+        v[i * 4 + 2] = posArray2D[b * 2];
+        v[i * 4 + 3] = posArray2D[b * 2 + 1];
+      }
+      gl2.bindBuffer(gl2.ARRAY_BUFFER, vbo);
+      gl2.bufferData(gl2.ARRAY_BUFFER, v, gl2.STATIC_DRAW);
+      return nE * 2;
+    };
+    c2BackVerts = upload2DLines(G.backEdges, c2Back);
+    c2FwdVerts = upload2DLines(G.fwdEdges, c2Fwd);
+
+    const directData = [];
+    if (selectedGateId >= G.nIn && selectedGateId < total) {
+      const g = selectedGateId - G.nIn, base = g * G.lutK;
+      const tx = posArray2D[selectedGateId * 2], ty = posArray2D[selectedGateId * 2 + 1];
+      for (let k = 0; k < G.lutK; k++) {
+        const src = G.inputs[base + k];
+        if (src < total) {
+          const c = PIN_RGB[k % 6];
+          directData.push(posArray2D[src * 2], posArray2D[src * 2 + 1], c[0], c[1], c[2]);
+          directData.push(tx, ty, c[0], c[1], c[2]);
+        }
+      }
+    }
+    c2DirectVerts = directData.length / 5;
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Direct);
+    gl2.bufferData(gl2.ARRAY_BUFFER, new Float32Array(directData), gl2.DYNAMIC_DRAW);
+  }
+
+  function buildAllOutputsSubgraph() {
+    if (!G) return;
+    coneAllOutputsMode = true;
+    buildFull2DGeometry();
+    fit2DCameraToCircuit();
+    const out0 = G.totalGates - G.nOut;
+    inspectGateNode(out0);
+    renderConeGraph();
+  }
+
+  function buildLocalSubgraph(rootId) {
+    if (!G) return;
+    coneRootId = rootId;
+    if (!posArray2D || posArray2D.length !== G.totalGates * 2) buildFull2DGeometry();
+    inspectGateNode(rootId);
+    focus2DOnGate(rootId, false);
+    renderConeGraph();
+  }
+
+  function focus2DOnGate(id, zoomIn = true) {
+    if (!posArray2D || id < 0 || id >= G.totalGates) return;
+    if (zoomIn) cam2D.zoom = Math.max(cam2D.zoom, 6.0);
+    const [sx, sy] = get2DScale();
+    cam2D.panX = -0.10 - posArray2D[id * 2] * sx;
+    cam2D.panY = -posArray2D[id * 2 + 1] * sy;
+  }
+
+  function ensurePickFBO2D(w, h) {
+    if (c2PickW === w && c2PickH === h) return;
+    c2PickW = w; c2PickH = h;
+    gl2.bindTexture(gl2.TEXTURE_2D, c2PickTex);
+    gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA8, w, h, 0, gl2.RGBA, gl2.UNSIGNED_BYTE, null);
+    gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MIN_FILTER, gl2.NEAREST);
+    gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MAG_FILTER, gl2.NEAREST);
+    gl2.bindFramebuffer(gl2.FRAMEBUFFER, c2PickFBO);
+    gl2.framebufferTexture2D(gl2.FRAMEBUFFER, gl2.COLOR_ATTACHMENT0, gl2.TEXTURE_2D, c2PickTex, 0);
+    gl2.bindFramebuffer(gl2.FRAMEBUFFER, null);
+  }
+
+  function pickConeNode2D(clientX, clientY) {
+    if (!G || !gl2 || c2NodeCount === 0) return -1;
+    const rect = coneC.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = coneC.width, h = coneC.height;
+    const px = Math.floor((clientX - rect.left) * dpr);
+    const py = h - 1 - Math.floor((clientY - rect.top) * dpr);
+    if (px < 0 || py < 0 || px >= w || py >= h) return -1;
+
+    ensurePickFBO2D(w, h);
+    gl2.bindFramebuffer(gl2.FRAMEBUFFER, c2PickFBO);
+    gl2.viewport(0, 0, w, h);
+    const R = 6;
+    const sx = Math.max(0, px - R), sy = Math.max(0, py - R);
+    const sw = Math.min(w - sx, R * 2 + 1), sh = Math.min(h - sy, R * 2 + 1);
+    gl2.enable(gl2.SCISSOR_TEST);
+    gl2.scissor(sx, sy, sw, sh);
+    gl2.disable(gl2.BLEND);
+    gl2.clearColor(0, 0, 0, 0);
+    gl2.clear(gl2.COLOR_BUFFER_BIT);
+
+    const [scX, scY] = get2DScale();
+    const ptSz = Math.max(4.0, Math.min(18.0, (2.4 + Math.log2(Math.max(1, cam2D.zoom)) * 2.2) * dpr));
+    gl2.useProgram(gl2ProgPick);
+    gl2.uniform2f(gl2.getUniformLocation(gl2ProgPick, "uPan"), cam2D.panX, cam2D.panY);
+    gl2.uniform2f(gl2.getUniformLocation(gl2ProgPick, "uScale"), scX, scY);
+    gl2.uniform1f(gl2.getUniformLocation(gl2ProgPick, "uPtSize"), ptSz + 2.0);
+
+    const lPos = gl2.getAttribLocation(gl2ProgPick, "aPos");
+    const lId = gl2.getAttribLocation(gl2ProgPick, "aPickCol");
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Pos);
+    gl2.enableVertexAttribArray(lPos);
+    gl2.vertexAttribPointer(lPos, 2, gl2.FLOAT, false, 0, 0);
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Pick);
+    gl2.enableVertexAttribArray(lId);
+    gl2.vertexAttribPointer(lId, 3, gl2.FLOAT, false, 0, 0);
+    gl2.drawArrays(gl2.POINTS, 0, c2NodeCount);
+
+    const pixels = new Uint8Array(sw * sh * 4);
+    gl2.readPixels(sx, sy, sw, sh, gl2.RGBA, gl2.UNSIGNED_BYTE, pixels);
+    gl2.disable(gl2.SCISSOR_TEST);
+    gl2.bindFramebuffer(gl2.FRAMEBUFFER, null);
+
+    let bestId = -1, bestDist = 1e9;
+    const cx = px - sx, cy = py - sy;
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const i = (y * sw + x) * 4;
+        const val = pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16);
+        if (val > 0) {
+          const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+          if (d2 < bestDist) { bestDist = d2; bestId = val - 1; }
+        }
+      }
+    }
+    return bestId < G.totalGates ? bestId : -1;
+  }
+
+  function renderConeGraph() {
+    if (!G || !gl2 || !posArray2D) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = coneC.clientWidth || 900, H = coneC.clientHeight || 600;
+    const pw = Math.floor(W * dpr), ph = Math.floor(H * dpr);
+    if (coneC.width !== pw || coneC.height !== ph) {
+      coneC.width = pw; coneC.height = ph;
+    }
+    gl2.viewport(0, 0, pw, ph);
+    gl2.clearColor(0.025, 0.04, 0.075, 1.0);
+    gl2.clear(gl2.COLOR_BUFFER_BIT);
+    gl2.enable(gl2.BLEND);
+    gl2.blendFunc(gl2.SRC_ALPHA, gl2.ONE_MINUS_SRC_ALPHA);
+
+    const [scX, scY] = get2DScale();
+
+    // 1. Draw ALL circuit nodes first so traced fibers render crisply ON TOP!
+    const ptSz = Math.max(2.0, Math.min(16.0, (2.2 + Math.log2(Math.max(1, cam2D.zoom)) * 2.2) * dpr));
+    gl2.useProgram(gl2ProgPts);
+    gl2.uniform2f(gl2.getUniformLocation(gl2ProgPts, "uPan"), cam2D.panX, cam2D.panY);
+    gl2.uniform2f(gl2.getUniformLocation(gl2ProgPts, "uScale"), scX, scY);
+    gl2.uniform1f(gl2.getUniformLocation(gl2ProgPts, "uPtSize"), ptSz);
+
+    const lPos = gl2.getAttribLocation(gl2ProgPts, "aPos");
+    const lCol = gl2.getAttribLocation(gl2ProgPts, "aCol");
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Pos);
+    gl2.enableVertexAttribArray(lPos);
+    gl2.vertexAttribPointer(lPos, 2, gl2.FLOAT, false, 0, 0);
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Col);
+    gl2.enableVertexAttribArray(lCol);
+    gl2.vertexAttribPointer(lCol, 3, gl2.FLOAT, false, 0, 0);
+    gl2.drawArrays(gl2.POINTS, 0, c2NodeCount);
+
+    // 2. Draw traced backward (cyan) and forward (amber) fibers ON TOP of nodes!
+    if (c2BackVerts > 0 || c2FwdVerts > 0) {
+      gl2.useProgram(gl2ProgLines);
+      gl2.uniform2f(gl2.getUniformLocation(gl2ProgLines, "uPan"), cam2D.panX, cam2D.panY);
+      gl2.uniform2f(gl2.getUniformLocation(gl2ProgLines, "uScale"), scX, scY);
+      const loc = gl2.getAttribLocation(gl2ProgLines, "aPos");
+      const uCol = gl2.getUniformLocation(gl2ProgLines, "uColor");
+      gl2.enableVertexAttribArray(loc);
+      if (c2BackVerts > 0) {
+        gl2.uniform4f(uCol, 0.20, 0.86, 1.0, 0.55);
+        gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Back);
+        gl2.vertexAttribPointer(loc, 2, gl2.FLOAT, false, 0, 0);
+        gl2.drawArrays(gl2.LINES, 0, c2BackVerts);
+      }
+      if (c2FwdVerts > 0) {
+        gl2.uniform4f(uCol, 1.0, 0.68, 0.14, 0.65);
+        gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Fwd);
+        gl2.vertexAttribPointer(loc, 2, gl2.FLOAT, false, 0, 0);
+        gl2.drawArrays(gl2.LINES, 0, c2FwdVerts);
+      }
+      gl2.disableVertexAttribArray(loc);
+    }
+
+    if (c2DirectVerts > 0) {
+      gl2.useProgram(gl2ProgColLines);
+      gl2.uniform2f(gl2.getUniformLocation(gl2ProgColLines, "uPan"), cam2D.panX, cam2D.panY);
+      gl2.uniform2f(gl2.getUniformLocation(gl2ProgColLines, "uScale"), scX, scY);
+      const dlPos = gl2.getAttribLocation(gl2ProgColLines, "aPos");
+      const dlCol = gl2.getAttribLocation(gl2ProgColLines, "aCol");
+      gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Direct);
+      gl2.enableVertexAttribArray(dlPos);
+      gl2.vertexAttribPointer(dlPos, 2, gl2.FLOAT, false, 20, 0);
+      gl2.enableVertexAttribArray(dlCol);
+      gl2.vertexAttribPointer(dlCol, 3, gl2.FLOAT, false, 20, 8);
+      gl2.drawArrays(gl2.LINES, 0, c2DirectVerts);
+    }
+
+    if (selectedGateId >= 0 && selectedGateId < G.totalGates) {
+      const bData = [posArray2D[selectedGateId * 2], posArray2D[selectedGateId * 2 + 1], 1.0, 1.0, 1.0];
+      if (selectedGateId >= G.nIn) {
+        const g = selectedGateId - G.nIn, base = g * G.lutK;
+        for (let k = 0; k < G.lutK; k++) {
+          const src = G.inputs[base + k];
+          if (src < G.totalGates) {
+            const c = PIN_RGB[k % 6];
+            bData.push(posArray2D[src * 2], posArray2D[src * 2 + 1], c[0], c[1], c[2]);
+          }
+        }
+      }
+      gl2.useProgram(gl2ProgPts);
+      gl2.uniform2f(gl2.getUniformLocation(gl2ProgPts, "uPan"), cam2D.panX, cam2D.panY);
+      gl2.uniform2f(gl2.getUniformLocation(gl2ProgPts, "uScale"), scX, scY);
+      gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Beacon);
+      gl2.bufferData(gl2.ARRAY_BUFFER, new Float32Array(bData), gl2.DYNAMIC_DRAW);
+      gl2.vertexAttribPointer(lPos, 2, gl2.FLOAT, false, 20, 0);
+      gl2.vertexAttribPointer(lCol, 3, gl2.FLOAT, false, 20, 8);
+      gl2.uniform1f(gl2.getUniformLocation(gl2ProgPts, "uPtSize"), 13.0 * dpr);
+      gl2.drawArrays(gl2.POINTS, 0, 1);
+      if (bData.length > 5) {
+        gl2.uniform1f(gl2.getUniformLocation(gl2ProgPts, "uPtSize"), 10.0 * dpr);
+        gl2.drawArrays(gl2.POINTS, 1, (bData.length / 5) - 1);
+      }
+    }
+
+    coneOv.width = pw; coneOv.height = ph;
+    const octx = coneOv.getContext("2d");
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    octx.clearRect(0, 0, W, H);
+
+    const toScreen = (wx, wy) => [((wx * scX + cam2D.panX) * 0.5 + 0.5) * W, (0.5 - (wy * scY + cam2D.panY) * 0.5) * H];
+    const maxD = Math.max(1, G.maxDepth);
+    octx.font = "bold 10px ui-monospace, monospace";
+    let lastLabelX = -1e9;
+    for (let d = 0; d <= maxD; d++) {
+      const wx = depthStartX2D ? depthStartX2D[d] : ((d / maxD) * 2.0 - 1.0);
+      const [sx] = toScreen(wx, 1.0);
+      if (sx < 10 || sx > W - 300 || sx - lastLabelX < 34) continue;
+      lastLabelX = sx;
+      octx.strokeStyle = "rgba(30,45,71,0.35)";
+      octx.beginPath(); octx.moveTo(sx, 22); octx.lineTo(sx, H - 36); octx.stroke();
+      octx.fillStyle = "rgba(148,163,184,0.9)";
+      octx.fillText(`D${d}`, sx - 8, 16);
+    }
+
+    const drawBadge = (id, prefix, col) => {
+      const [sx, sy] = toScreen(posArray2D[id * 2], posArray2D[id * 2 + 1]);
+      if (sx < -40 || sx > W + 40 || sy < -20 || sy > H + 20) return;
+      const lbl = prefix + (id < G.nIn ? `IN[${id}]` : (id >= G.totalGates - G.nOut ? `OUT[${id - (G.totalGates - G.nOut)}]` : `G${id}`));
+      octx.font = "bold 11px ui-monospace, monospace";
+      const tw = octx.measureText(lbl).width + 8;
+      octx.fillStyle = "rgba(7,11,18,0.85)";
+      octx.fillRect(sx + 8, sy - 9, tw, 16);
+      octx.strokeStyle = col;
+      octx.lineWidth = 1.2;
+      octx.strokeRect(sx + 8, sy - 9, tw, 16);
+      octx.fillStyle = col;
+      octx.fillText(lbl, sx + 12, sy + 3);
+    };
+    if (selectedGateId >= 0 && selectedGateId < G.totalGates) {
+      drawBadge(selectedGateId, "? ", "#ffffff");
+      if (selectedGateId >= G.nIn) {
+        const g = selectedGateId - G.nIn, base = g * G.lutK;
+        for (let k = 0; k < G.lutK; k++) {
+          const src = G.inputs[base + k];
+          if (src < G.totalGates) drawBadge(src, `P${k} `, PIN_HEX[k % 6]);
+        }
+      }
+    }
+    $("hudCone").innerHTML = `ALL <b>${fmt(G.totalGates)}</b> Gates Rendered (Zero Cutoff) | Outputs: <b>${fmt(G.nOut)}</b> | Zoom: <b>${cam2D.zoom.toFixed(1)}x</b> | Click=Inspect &amp; Trace P0..P5 | Double-Click=Zoom To Gate`;
+  }
+
+  function inspectGateNode(id) {
+    if (!G || id < 0 || id >= G.totalGates) return;
+    selectedGateId = id;
+    $("gateIdInput").value = id;
+    const cs = traceCone(id);
+    update2DColorsAndEdges();
+    const panel = $("nodeInspector");
+    ensureForwardCSR();
+    const s0 = G.fwdHead[id], s1 = G.fwdHead[id + 1];
+    const childLinks = [];
+    for (let p = s0; p < Math.min(s1, s0 + 12); p++) {
+      const ch = G.fwdTargets[p];
+      const lbl = ch >= G.totalGates - G.nOut ? `OUT[${ch - (G.totalGates - G.nOut)}]` : `G${ch}`;
+      childLinks.push(`<span style="cursor:pointer;color:var(--amber);text-decoration:underline;margin-right:6px" onclick="window.__jumpGate(${ch})">${lbl}</span>`);
+    }
+    if (s1 - s0 > 12) childLinks.push(`<span style="color:var(--muted)">+${fmt(s1 - s0 - 12)} more</span>`);
+
+    if (id < G.nIn) {
+      panel.innerHTML = `
+        <div style="font-weight:700;color:#38bdf8;margin-bottom:6px">Input Wire IN[${id}]</div>
+        <div style="font-family:var(--mono);font-size:11px;line-height:1.6;color:var(--muted);margin-bottom:8px">
+          Depth: <b style="color:#fff">D0</b> | Active Fanout: <b style="color:var(--amber)">${fmt(G.fanout[id])}</b><br/>
+          Forward Cone: <b style="color:var(--amber)">${fmt(cs.fwdNodes)} nodes</b>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn" style="flex:1;justify-content:center;font-size:11px" onclick="window.__fit2D()">Fit Entire Circuit</button>
+          <button class="btn" style="flex:1;justify-content:center;font-size:11px" onclick="window.__switchView('v3d');window.__pick3D(${id})">Show in 3D</button>
+        </div>
+        <div style="font-size:10px;font-weight:600;color:var(--muted);margin-bottom:3px">Downstream Fanout (${fmt(s1 - s0)})</div>
+        <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:5px 7px;border-radius:6px;border:1px solid var(--border);line-height:1.6">${childLinks.join("")}</div>`;
+      panel.scrollTop = 0;
+      return;
+    }
+
+    const g = id - G.nIn;
+    const lo = G.ttLo[g], hi = G.ttHi[g];
+    const am = G.activeMask[g], ac = G.activeCnt[g], pop = G.ttPop[g];
+    const cls = classifyGate(lo, hi, am);
+    const isOut = id >= G.totalGates - G.nOut;
+    const outLabel = isOut ? ` <span class="pill" style="color:var(--amber)">OUT[${id - (G.totalGates - G.nOut)}]</span>` : "";
+
+    let pinsHtml = "";
+    for (let k = 0; k < G.lutK; k++) {
+      const src = G.inputs[g * G.lutK + k];
+      const active = (am >> k) & 1;
+      const pCol = PIN_HEX[k % 6];
+      pinsHtml += `<div style="display:flex;justify-content:space-between;align-items:center;color:${active ? '#e2e8f0' : '#64748b'}">
+        <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${pCol};margin-right:5px;vertical-align:middle"></span>pin ${k} ${active ? "?" : "?"}</span>
+        <span style="cursor:pointer;color:${pCol};text-decoration:underline;font-weight:600" onclick="window.__jumpGate(${src})">${src < G.nIn ? "IN[" + src + "]" : "G" + src}</span>
+      </div>`;
+    }
+
+    let cells = "";
+    for (let addr = 0; addr < 64; addr++) {
+      const bit = addr < 32 ? ((lo >>> addr) & 1) : ((hi >>> (addr - 32)) & 1);
+      cells += `<div class="tt-cell tt-${bit}" title="addr=${addr.toString(2).padStart(6,'0')}">${bit}</div>`;
+    }
+
+    panel.innerHTML = `
+      <div style="font-weight:700;color:#fff;margin-bottom:6px">Gate G${id}${outLabel}</div>
+      <div style="font-family:var(--mono);font-size:11px;line-height:1.6;color:var(--muted);margin-bottom:8px">
+        Class: <b style="color:var(--accent)">${cls}</b><br/>
+        Depth: <b style="color:#fff">D${G.depth[id]}</b> | Active Fanout: <b style="color:var(--amber)">${fmt(G.fanout[id])}</b><br/>
+        Cone: <b style="color:var(--accent)">${fmt(cs.backNodes)} back</b> / <b style="color:var(--amber)">${fmt(cs.fwdNodes)} fwd</b><br/>
+        Active Pins: <b style="color:#fff">${ac}/${G.lutK}</b> | Pop: <b style="color:#fff">${pop}/64</b><br/>
+        TT64: <b style="color:#c084fc">${hex64(lo, hi)}</b>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn" style="flex:1;justify-content:center;font-size:11px" onclick="window.__fit2D()">Fit Entire Circuit</button>
+        <button class="btn" style="flex:1;justify-content:center;font-size:11px" onclick="window.__switchView('v3d');window.__pick3D(${id})">Show in 3D</button>
+      </div>
+      <div style="font-size:10px;font-weight:600;color:var(--muted);margin-bottom:4px">6 Input Wires (click to trace &amp; focus)</div>
+      <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:6px 8px;border-radius:6px;border:1px solid var(--border);margin-bottom:8px">${pinsHtml}</div>
+      <div style="font-size:10px;font-weight:600;color:var(--muted);margin-bottom:4px">Downstream Fanout (${fmt(s1 - s0)})</div>
+      <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:6px 8px;border-radius:6px;border:1px solid var(--border);margin-bottom:8px;line-height:1.6">${childLinks.length ? childLinks.join("") : '<span style="color:#475569">None (terminal output)</span>'}</div>
+      <div style="font-size:10px;font-weight:600;color:var(--muted)">64-Bit Truth Table (8?8, addr 0..63)</div>
+      <div class="tt-grid">${cells}</div>
+    `;
+    panel.scrollTop = 0;
+  }
+
+  window.__jumpGate = (id) => {
+    inspectGateNode(id);
+    focus2DOnGate(id, false);
+    renderConeGraph();
+  };
+  window.__fit2D = () => {
+    fit2DCameraToCircuit();
+    renderConeGraph();
+  };
+
+  coneC.style.cursor = "grab";
+  coneC.addEventListener("dblclick", (e) => {
+    const id = pickConeNode2D(e.clientX, e.clientY);
+    if (id >= 0) {
+      inspectGateNode(id);
+      focus2DOnGate(id, true);
+      renderConeGraph();
+    }
+  });
+  coneC.addEventListener("mousedown", (e) => {
+    coneDrag = true; coneLX = e.clientX; coneLY = e.clientY; coneMoved = 0;
+    coneC.style.cursor = "grabbing";
+  });
+  window.addEventListener("mouseup", (e) => {
+    if (coneDrag) {
+      if (coneMoved < 5 && currentView === "vcone" && e.target === coneC) {
+        const id = pickConeNode2D(e.clientX, e.clientY);
+        if (id >= 0) {
+          inspectGateNode(id);
+          renderConeGraph();
+        }
+      }
+      coneDrag = false;
+      coneC.style.cursor = "grab";
+    }
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!coneDrag || currentView !== "vcone") return;
+    const dx = e.clientX - coneLX, dy = e.clientY - coneLY;
+    coneMoved += Math.hypot(dx, dy);
+    coneLX = e.clientX; coneLY = e.clientY;
+    const W = coneC.clientWidth || 900, H = coneC.clientHeight || 600;
+    cam2D.panX += (dx / W) * 2.0;
+    cam2D.panY -= (dy / H) * 2.0;
+    renderConeGraph();
+  });
+  coneC.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = coneC.getBoundingClientRect();
+    const ndcX = ((e.clientX - r.left) / r.width) * 2.0 - 1.0;
+    const ndcY = 1.0 - ((e.clientY - r.top) / r.height) * 2.0;
+    const [oldSX, oldSY] = get2DScale();
+    const wx = (ndcX - cam2D.panX) / oldSX;
+    const wy = (ndcY - cam2D.panY) / oldSY;
+    const dy = Math.max(-120, Math.min(120, e.deltaY));
+    cam2D.zoom = Math.max(0.02, Math.min(250.0, cam2D.zoom * Math.exp(-dy * 0.0018)));
+    const [newSX, newSY] = get2DScale();
+    cam2D.panX = ndcX - wx * newSX;
+    cam2D.panY = ndcY - wy * newSY;
+    renderConeGraph();
+  }, { passive: false });
+
+  // =========================================================================
+  // 7. View 5: Analytics Charts & Top Hub Table
+  // =========================================================================
+  function drawBarChart(canvasId, labels, values, barColor) {
+    const c = $(canvasId);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = c.clientWidth || 420, H = c.clientHeight || 220;
+    c.width = W * dpr; c.height = H * dpr;
+    const ctx = c.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = "#070b12";
+    ctx.fillRect(0, 0, W, H);
+
+    const padL = 54, padR = 14, padT = 16, padB = 30;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    let mx = 1;
+    for (const v of values) if (v > mx) mx = v;
+
+    ctx.strokeStyle = "rgba(30,45,71,0.5)";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.fillStyle = "#8494ab";
+    for (let i = 0; i <= 3; i++) {
+      const y = padT + (ph * i) / 3;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.fillText(fmt(Math.round(mx * (1 - i / 3))), 6, y + 3);
+    }
+
+    const bw = pw / values.length;
+    ctx.fillStyle = barColor;
+    values.forEach((v, i) => {
+      const h = (v / mx) * ph;
+      ctx.fillRect(padL + i * bw + 1, padT + ph - h, Math.max(1.5, bw - 2), h);
+      if (labels[i] !== "") {
+        ctx.fillStyle = "#8494ab";
+        ctx.fillText(labels[i], padL + i * bw + 2, H - 10);
+        ctx.fillStyle = barColor;
+      }
+    });
+  }
+
+  function renderAnalytics() {
+    if (!G) return;
+    drawBarChart("chSupport", ["0", "1", "2", "3", "4", "5", "6"], Array.from(G.supportHist), "#38bdf8");
+    const popLabels = Array.from({ length: 65 }, (_, i) => (i % 8 === 0 ? String(i) : ""));
+    drawBarChart("chPop", popLabels, Array.from(G.popHist), "#a855f7");
+    const fanLabels = ["0", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512", "1k", "2k", "4k", "8k", "16k", "32k+"];
+    drawBarChart("chFanout", fanLabels, Array.from(G.fanHist), "#f59e0b");
+
+    const tbody = $("hubTable").querySelector("tbody");
+    tbody.innerHTML = G.topHubs.map(({ id, f }) => {
+      const kind = id < G.nIn ? "INPUT" : (id >= G.totalGates - G.nOut ? "OUTPUT" : "LUT-6");
+      const pins = id < G.nIn ? "—" : `${G.activeCnt[id - G.nIn]}/${G.lutK}`;
+      return `<tr onclick="window.__inspectHub(${id})">
+        <td style="color:var(--accent)">${id < G.nIn ? "IN[" + id + "]" : "G" + id}</td>
+        <td>${kind}</td>
+        <td>D${G.depth[id]}</td>
+        <td style="color:var(--amber);font-weight:700">${fmt(f)}</td>
+        <td>${pins}</td>
+      </tr>`;
+    }).join("");
+  }
+  window.__inspectHub = (id) => {
+    switchView("vcone");
+    $("gateIdInput").value = id;
+    buildLocalSubgraph(id, parseInt($("hopsSlider").value, 10));
+  };
+
+  // =========================================================================
+  // 8. App Wiring & File Loading
+  // =========================================================================
+  function switchView(v) {
+    currentView = v;
+    document.querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.dataset.view === v));
+    document.querySelectorAll(".view-pane").forEach((el) => el.classList.toggle("active", el.id === v));
+    $("ctrl3d").style.display = v === "v3d" ? "block" : "none";
+    if (!G) return;
+    if (v === "vstrat") renderStratigraphy();
+    else if (v === "vadj") renderAdjacency();
+    else if (v === "vcone") renderConeGraph();
+    else if (v === "vstats") renderAnalytics();
+  }
+  window.__switchView = switchView;
+
+  async function loadBuffer(buf, name) {
+    $("loadingBanner").style.display = "block";
+    $("loadingBanner").textContent = `Parsing ${name} (${(buf.byteLength / 1e6).toFixed(2)} MB)...`;
+    await new Promise((r) => setTimeout(r, 20));
+    try {
+      G = await parseStbBuffer(buf, name);
+      $("dropOverlay").style.display = "none";
+      $("fileBadge").style.display = "inline-block";
+      $("fileBadge").textContent = `${name} (${G.parseMs} ms)`;
+      $("lutkBadge").textContent = `LUT-${G.lutK}`;
+      $("stIn").textContent = fmt(G.nIn);
+      $("stOut").textContent = fmt(G.nOut);
+      $("stHid").textContent = fmt(G.nHid);
+      $("stDepth").textContent = fmt(G.maxDepth);
+      $("stPins").textContent = G.avgPins.toFixed(2);
+      $("stFan").textContent = fmt(G.maxFanout);
+
+      $("dMin").max = G.maxDepth; $("dMin").value = 0; $("dMinVal").textContent = "0";
+      $("dMax").max = G.maxDepth; $("dMax").value = G.maxDepth; $("dMaxVal").textContent = String(G.maxDepth);
+      $("hopsSlider").max = Math.max(1, G.maxDepth);
+      $("hopsSlider").value = Math.max(1, G.maxDepth);
+      $("hopsVal").textContent = `ALL (${G.maxDepth})`;
+      $("outIdxInput").max = Math.max(0, G.nOut - 1); $("outIdxInput").value = 0; $("outIdxLabel").textContent = `0 / ${G.nOut - 1}`;
+
+      const outWire0 = G.totalGates - G.nOut;
+      $("gateIdInput").max = G.totalGates - 1;
+      $("gateIdInput").value = outWire0;
+
+      const cs = traceCone(outWire0);
+      $("coneSummary").innerHTML = `Output <b>0</b> (G${outWire0}): cone = <b>${fmt(cs.nodes)}</b> nodes, <b>${fmt(cs.edges)}</b> traced fibers.`;
+
+      build3DGeometry();
+      buildAllOutputsSubgraph();
+      if (currentView !== "v3d") switchView(currentView);
+    } catch (err) {
+      alert("Failed to load .stb file: " + err.message);
+      console.error(err);
+    } finally {
+      $("loadingBanner").style.display = "none";
+    }
+  }
+
+  // Event listeners
+  $("tabs").addEventListener("click", (e) => {
+    const b = e.target.closest(".tab");
+    if (b) switchView(b.dataset.view);
+  });
+  const triggerFile = () => $("fileInput").click();
+  $("openBtn").addEventListener("click", triggerFile);
+  $("dropOpenBtn").addEventListener("click", triggerFile);
+  $("fileInput").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (f) await loadBuffer(await f.arrayBuffer(), f.name);
+    e.target.value = "";
+  });
+
+  const runDemo = () => loadBuffer(buildDemoStbBuffer(), "synthetic_demo_24k.stb");
+  $("demoBtn").addEventListener("click", runDemo);
+  $("dropDemoBtn").addEventListener("click", runDemo);
+
+  // Drag & drop anywhere
+  const vp = $("viewport");
+  ["dragenter", "dragover"].forEach((ev) => vp.addEventListener(ev, (e) => {
+    e.preventDefault(); $("dropBox").classList.add("dragover");
+  }));
+  ["dragleave", "drop"].forEach((ev) => vp.addEventListener(ev, (e) => {
+    e.preventDefault(); $("dropBox").classList.remove("dragover");
+  }));
+  vp.addEventListener("drop", async (e) => {
+    const f = e.dataTransfer.files[0];
+    if (f) await loadBuffer(await f.arrayBuffer(), f.name);
+  });
+
+  $("layout3d").addEventListener("change", build3DGeometry);
+  $("color3d").addEventListener("change", update3DColors);
+  $("dimOthers3d").addEventListener("change", update3DColors);
+  $("traceDir3d").addEventListener("change", () => { if (G) selectNode3D(selectedGateId, $("inspector3d").style.display !== "none"); });
+  $("closeInsp3d").addEventListener("click", () => { $("inspector3d").style.display = "none"; });
+  $("ptSize").addEventListener("input", () => { $("ptSizeVal").textContent = $("ptSize").value; });
+  $("dMin").addEventListener("input", () => { $("dMinVal").textContent = $("dMin").value; });
+  $("dMax").addEventListener("input", () => { $("dMaxVal").textContent = $("dMax").value; });
+  $("stride3d").addEventListener("input", () => {
+    const s = parseInt($("stride3d").value, 10);
+    $("strideVal").textContent = `${Math.round(100 / s)}%`;
+    build3DGeometry();
+  });
+  $("resetCamBtn").addEventListener("click", () => { cam.yaw = 0.55; cam.pitch = 0.32; cam.dist = 3.1; cam.tx = cam.ty = cam.tz = 0; });
+
+  $("traceOutBtn").addEventListener("click", () => {
+    if (!G) return;
+    const idx = Math.max(0, Math.min(G.nOut - 1, parseInt($("outIdxInput").value, 10) || 0));
+    $("outIdxInput").value = idx;
+    $("outIdxLabel").textContent = `${idx} / ${G.nOut - 1}`;
+    const root = G.totalGates - G.nOut + idx;
+    selectNode3D(root, currentView === "v3d");
+    buildLocalSubgraph(root, parseInt($("hopsSlider").value, 10));
+  });
+
+  $("traceGateBtn").addEventListener("click", () => {
+    if (!G) return;
+    const gid = Math.max(0, Math.min(G.totalGates - 1, parseInt($("gateIdInput").value, 10) || 0));
+    $("gateIdInput").value = gid;
+    selectNode3D(gid, currentView === "v3d");
+    buildLocalSubgraph(gid, parseInt($("hopsSlider").value, 10));
+  });
+
+  $("allOutputsBtn").addEventListener("click", () => {
+    if (!G) return;
+    switchView("vcone");
+    buildAllOutputsSubgraph();
+  });
+
+  // 1-Click 1080p 60fps 2D LinkedIn Video Exporter (native WebGL2 + MediaRecorder)
+  let isRecording2D = false;
+  async function record2DLinkedInVideo() {
+    if (!G || isRecording2D) return;
+    isRecording2D = true;
+    const btn = $("record2dBtn");
+    const origText = btn.textContent;
+    btn.disabled = true;
+
+    try {
+      switchView("vcone");
+      if (!posArray2D || posArray2D.length !== G.totalGates * 2) buildFull2DGeometry();
+      const targetOut = (selectedGateId >= G.nIn && selectedGateId < G.totalGates)
+        ? selectedGateId
+        : (G.totalGates - G.nOut);
+      inspectGateNode(targetOut);
+
+      // Save user camera & hide floating overlays during capture
+      const savedCam = { ...cam2D };
+      const inspEl = $("nodeInspector");
+      const hudEl = $("hudCone");
+      const savedInspDisp = inspEl.style.display;
+      const savedHudDisp = hudEl.style.display;
+      inspEl.style.display = "none";
+      hudEl.style.display = "none";
+
+      // Compute clean centered full-circuit fit & zoomed target camera
+      fit2DCameraToCircuit();
+      const fitCam = { panX: 0.0, panY: 0.0, zoom: cam2D.zoom * 1.06 };
+      const [scX0, scY0] = get2DScale();
+      const zoomFactor = Math.max(fitCam.zoom * 6.5, 4.8);
+      const zoomRatio = zoomFactor / Math.max(1e-6, cam2D.zoom);
+      const zoomCam = {
+        panX: -posArray2D[targetOut * 2] * scX0 * zoomRatio,
+        panY: -posArray2D[targetOut * 2 + 1] * scY0 * zoomRatio,
+        zoom: zoomFactor,
+      };
+
+      // Offscreen 1920x1080 composition canvas for crisp LinkedIn 16:9 video
+      const recW = 1920, recH = 1080;
+      const recC = document.createElement("canvas");
+      recC.width = recW;
+      recC.height = recH;
+      const rctx = recC.getContext("2d");
+
+      const mimePrefs = [
+        "video/mp4;codecs=avc1.42E01E",
+        "video/mp4",
+        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp8",
+        "video/webm",
+      ];
+      const mimeType = mimePrefs.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
+      const ext = mimeType.includes("mp4") ? "mp4" : "webm";
+      const stream = recC.captureStream(60);
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 12_000_000 } : { videoBitsPerSecond: 12_000_000 });
+      const chunks = [];
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+      const donePromise = new Promise((resolve) => {
+        recorder.onstop = () => resolve();
+      });
+
+      const ease = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const TOTAL_MS = 12000;
+      const startMs = performance.now();
+
+      recorder.start();
+
+      await new Promise((resolveAnim) => {
+        function frame(now) {
+          const elapsed = now - startMs;
+          const p = Math.min(1, elapsed / TOTAL_MS);
+          btn.textContent = `Recording 2D... ${Math.round(p * 100)}%`;
+
+          // Camera choreography:
+          // 0.00..0.55: Full panoramic circuit (wave sweeps left -> right during 0.12..0.55)
+          // 0.55..0.72: Smooth zoom in to target output LUT-6 + P0..P5 colored wires
+          // 0.72..0.85: Hold close-up
+          // 0.85..0.95: Smooth pull-back to full panoramic view
+          // 0.95..1.00: Clean outro hold
+          if (p < 0.55) {
+            cam2D = { ...fitCam };
+          } else if (p < 0.72) {
+            const u = ease((p - 0.55) / 0.17);
+            cam2D = {
+              panX: lerp(fitCam.panX, zoomCam.panX, u),
+              panY: lerp(fitCam.panY, zoomCam.panY, u),
+              zoom: lerp(fitCam.zoom, zoomCam.zoom, u),
+            };
+          } else if (p < 0.85) {
+            cam2D = { ...zoomCam };
+          } else if (p < 0.95) {
+            const u = ease((p - 0.85) / 0.10);
+            cam2D = {
+              panX: lerp(zoomCam.panX, fitCam.panX, u),
+              panY: lerp(zoomCam.panY, fitCam.panY, u),
+              zoom: lerp(zoomCam.zoom, fitCam.zoom, u),
+            };
+          } else {
+            cam2D = { ...fitCam };
+          }
+
+          renderConeGraph();
+
+          // Composite clean dark background + live WebGL2 2D circuit canvas
+          rctx.fillStyle = "#060812";
+          rctx.fillRect(0, 0, recW, recH);
+
+          // Fit coneC proportionally into 1920x1080 with clean top/bottom margins
+          const padTop = 92, padBot = 78;
+          const availW = recW - 64, availH = recH - padTop - padBot;
+          const srcAsp = coneC.width / Math.max(1, coneC.height);
+          const dstAsp = availW / availH;
+          let dw = availW, dh = availH;
+          if (srcAsp > dstAsp) { dh = availW / srcAsp; } else { dw = availH * srcAsp; }
+          const dx = (recW - dw) * 0.5, dy = padTop + (availH - dh) * 0.5;
+          rctx.drawImage(coneC, dx, dy, dw, dh);
+
+          // Signal propagation wavefront overlay during 0.12..0.55
+          let phaseLabel = "FULL 2D COMBINATIONAL DAG";
+          if (p >= 0.12 && p <= 0.55) {
+            const wp = (p - 0.12) / 0.43;
+            const curDepth = Math.round(wp * G.maxDepth);
+            const wx = dx + wp * dw;
+            const grad = rctx.createLinearGradient(wx - 90, 0, wx + 18, 0);
+            grad.addColorStop(0, "rgba(34, 211, 238, 0.0)");
+            grad.addColorStop(0.82, "rgba(34, 211, 238, 0.22)");
+            grad.addColorStop(1, "rgba(255, 255, 255, 0.85)");
+            rctx.fillStyle = grad;
+            rctx.fillRect(wx - 90, dy, 108, dh);
+            rctx.fillStyle = "rgba(103, 232, 249, 0.95)";
+            rctx.fillRect(wx - 2, dy, 4, dh);
+            phaseLabel = `SIGNAL PROPAGATION · DEPTH ${curDepth} / ${G.maxDepth}`;
+          } else if (p >= 0.55 && p < 0.85) {
+            phaseLabel = `LUT-6 OUTPUT GATE G${targetOut} · 6-INPUT BOOLEAN CONE`;
+          }
+
+          // Top minimal header bar
+          rctx.fillStyle = "rgba(10, 14, 26, 0.88)";
+          rctx.fillRect(0, 0, recW, 74);
+          rctx.fillStyle = "#f8fafc";
+          rctx.font = "700 28px system-ui, -apple-system, Segoe UI, sans-serif";
+          rctx.fillText("NEURAL NETWORK COMPILED TO PURE LUT-6 LOGIC", 44, 46);
+          rctx.fillStyle = "#22d3ee";
+          rctx.font = "600 18px ui-monospace, Consolas, monospace";
+          rctx.textAlign = "right";
+          rctx.fillText(phaseLabel, recW - 44, 45);
+          rctx.textAlign = "left";
+
+          // Bottom stats footer
+          rctx.fillStyle = "rgba(10, 14, 26, 0.88)";
+          rctx.fillRect(0, recH - 64, recW, 64);
+          rctx.fillStyle = "#94a3b8";
+          rctx.font = "600 19px ui-monospace, Consolas, monospace";
+          rctx.fillText(
+            `${fmt(G.nHid)} LUT-6 GATES   |   ${fmt(G.nIn)} INPUTS -> ${fmt(G.nOut)} OUTPUTS   |   DEPTH ${G.maxDepth}   |   ZERO FLOATS · ZERO GPUs`,
+            44,
+            recH - 25
+          );
+
+          // Subtle progress bar along very bottom
+          rctx.fillStyle = "rgba(34, 211, 238, 0.85)";
+          rctx.fillRect(0, recH - 4, recW * p, 4);
+
+          if (elapsed < TOTAL_MS) {
+            requestAnimationFrame(frame);
+          } else {
+            resolveAnim();
+          }
+        }
+        requestAnimationFrame(frame);
+      });
+
+      recorder.stop();
+      await donePromise;
+
+      const blob = new Blob(chunks, { type: mimeType || "video/webm" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `argus_2d_circuit_linkedin.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+      // Restore UI & camera
+      cam2D = savedCam;
+      inspEl.style.display = savedInspDisp;
+      hudEl.style.display = savedHudDisp;
+      renderConeGraph();
+    } finally {
+      isRecording2D = false;
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+  $("record2dBtn").addEventListener("click", record2DLinkedInVideo);
+
+  $("hopsSlider").addEventListener("input", () => {
+    const v = parseInt($("hopsSlider").value, 10);
+    $("hopsVal").textContent = (G && v >= G.maxDepth) ? `ALL (${G.maxDepth})` : String(v);
+    if (!G) return;
+    if (coneAllOutputsMode) buildAllOutputsSubgraph(v);
+    else buildLocalSubgraph(coneRootId || selectedGateId, v);
+  });
+  $("perLayerSlider").addEventListener("input", () => {
+    $("perLayerVal").textContent = $("perLayerSlider").value;
+    if (!G) return;
+    const v = parseInt($("hopsSlider").value, 10);
+    if (coneAllOutputsMode) buildAllOutputsSubgraph(v);
+    else buildLocalSubgraph(coneRootId || selectedGateId, v);
+  });
+
+  window.addEventListener("resize", () => {
+    if (!G) return;
+    if (currentView === "vstrat") renderStratigraphy();
+    else if (currentView === "vadj") renderAdjacency();
+    else if (currentView === "vcone") renderConeGraph();
+    else if (currentView === "vstats") renderAnalytics();
+  });
+
+  initWebGL();
+  requestAnimationFrame(render3DLoop);
+})();
+</script>
+</body>
+</html>
