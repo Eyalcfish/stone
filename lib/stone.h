@@ -20,11 +20,16 @@ typedef struct Pebble {
 
 class Stone {
     private:
-         std::vector<uint64_t> lutStack;
-         std::vector<uint8_t> cacheStack;
-         uint32_t cacheStackPointer;
-         std::vector<uint8_t> valueStack;
-         uint32_t valueStackPointer;
+        std::vector<uint64_t> lutStack;
+        std::vector<uint8_t> cacheStack;
+        std::vector<uint8_t> valueStack;
+
+        uint32_t cacheStackPointer;
+        uint32_t valueStackPointer;
+
+        uint64_t* realLutStack;
+        uint8_t* realCacheStack;
+        uint8_t* realValueStack;
 
         bool pebbleProcess(Pebble* self);
         std::vector<bool> initInference();
