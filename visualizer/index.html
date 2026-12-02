@@ -399,15 +399,20 @@
     [0.91, 0.47, 0.98],
     [0.98, 0.57, 0.24],
   ];
+  const DC_HEX = "#64748b";
+  const DC_RGB = [0.42, 0.48, 0.56];
 
   function getSelectedPinMap() {
     const m = new Map();
     if (!G || selectedGateId < G.nIn || selectedGateId >= G.totalGates) return m;
     const g = selectedGateId - G.nIn;
+    const am = G.activeMask[g];
     const base = g * G.lutK;
     for (let k = 0; k < G.lutK; k++) {
       const w = G.inputs[base + k];
-      if (!m.has(w)) m.set(w, k);
+      const active = ((am >> k) & 1) !== 0;
+      const prev = m.get(w);
+      if (!prev || (!prev.active && active)) m.set(w, { k, active });
     }
     return m;
   }
@@ -805,9 +810,9 @@
   const gl = glCanvas.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
   let glProgPts = null, glProgLines = null, glProgPick = null;
   let vboPos = null, vboCol = null, vboDepth = null, vboPickCol = null;
-  let vboBackEdges = null, vboFwdEdges = null, vboBeacon = null;
+  let vboBackEdges = null, vboFwdEdges = null, vboDirectDc = null, vboBeacon = null;
   let pickFBO = null, pickTex = null, pickDepthRB = null, pickW = 0, pickH = 0;
-  let glNodeCount = 0, glBackVerts = 0, glFwdVerts = 0;
+  let glNodeCount = 0, glBackVerts = 0, glFwdVerts = 0, glDirectDcVerts = 0;
   let posArray3D = null;
   let lastMVP = null;
 
@@ -923,6 +928,7 @@
     vboPickCol = gl.createBuffer();
     vboBackEdges = gl.createBuffer();
     vboFwdEdges = gl.createBuffer();
+    vboDirectDc = gl.createBuffer();
     vboBeacon = gl.createBuffer();
     pickFBO = gl.createFramebuffer();
     pickTex = gl.createTexture();
@@ -1107,11 +1113,11 @@
     const writeCol = (ptr, id) => {
       let c;
       const cm = G.coneMask[id];
-      const pinIdx = selPinMap.get(id);
+      const pinInfo = selPinMap.get(id);
       if (id === selectedGateId) {
         c = [1.0, 1.0, 1.0];
-      } else if (pinIdx !== undefined) {
-        c = PIN_RGB[pinIdx % 6];
+      } else if (pinInfo !== undefined) {
+        c = pinInfo.active ? PIN_RGB[pinInfo.k % 6] : DC_RGB;
       } else if (mode === "cone" || (dimOthers && cm === 0)) {
         if (cm === 3) c = [1.0, 1.0, 1.0];
         else if (cm === 1) c = [0.16, 0.88, 1.0]; // backward cone = cyan
@@ -1179,6 +1185,17 @@
     if (!G || !gl || !posArray3D) return;
     glBackVerts = uploadEdgeBuf(G.backEdges, vboBackEdges);
     glFwdVerts = uploadEdgeBuf(G.fwdEdges, vboFwdEdges);
+    const dcEdges = [];
+    if (selectedGateId >= G.nIn && selectedGateId < G.totalGates) {
+      const g = selectedGateId - G.nIn, base = g * G.lutK;
+      const am = G.activeMask[g];
+      for (let k = 0; k < G.lutK; k++) {
+        if ((am >> k) & 1) continue;
+        const src = G.inputs[base + k];
+        if (src < G.totalGates) dcEdges.push(src, selectedGateId);
+      }
+    }
+    glDirectDcVerts = uploadEdgeBuf(dcEdges, vboDirectDc);
     $("hudEdges").textContent = fmt((glBackVerts + glFwdVerts) / 2);
   }
 
@@ -1219,10 +1236,10 @@
       for (let k = 0; k < G.lutK; k++) {
         const src = G.inputs[g * G.lutK + k];
         const active = (am >> k) & 1;
-        const pCol = PIN_HEX[k % 6];
+        const pCol = active ? PIN_HEX[k % 6] : DC_HEX;
         pinsHtml += `<div style="display:flex;justify-content:space-between;align-items:center;color:${active ? '#e2e8f0' : '#64748b'}">
-          <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${pCol};margin-right:5px;vertical-align:middle"></span>pin ${k} ${active ? "●" : "○"}</span>
-          <span style="cursor:pointer;color:${pCol};text-decoration:underline;font-weight:600" onclick="window.__pick3D(${src})">${src < G.nIn ? "IN[" + src + "]" : "G" + src}</span>
+          <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${pCol};margin-right:5px;vertical-align:middle"></span>pin ${k} ${active ? "●" : "○ DC"}</span>
+          <span style="cursor:pointer;color:${pCol};text-decoration:underline;font-weight:${active ? 600 : 400}" onclick="window.__pick3D(${src})">${src < G.nIn ? "IN[" + src + "]" : "G" + src}</span>
         </div>`;
       }
       let cells = "";
@@ -1333,13 +1350,19 @@
     const mvp = mat4Mul(proj, view);
     lastMVP = mvp;
 
-    // Draw traced backward (cyan) and forward (amber) fibers
-    if ($("showEdges3d").checked && (glBackVerts > 0 || glFwdVerts > 0)) {
+    // Draw traced backward (cyan), forward (amber), and don't-care (gray) fibers
+    if ($("showEdges3d").checked && (glBackVerts > 0 || glFwdVerts > 0 || glDirectDcVerts > 0)) {
       gl.useProgram(glProgLines);
       gl.uniformMatrix4fv(gl.getUniformLocation(glProgLines, "uMVP"), false, mvp);
       const loc = gl.getAttribLocation(glProgLines, "aPos");
       const uCol = gl.getUniformLocation(glProgLines, "uColor");
       gl.enableVertexAttribArray(loc);
+      if (glDirectDcVerts > 0) {
+        gl.uniform4f(uCol, 0.50, 0.56, 0.65, 0.48);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboDirectDc);
+        gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.LINES, 0, glDirectDcVerts);
+      }
       if (glBackVerts > 0) {
         gl.uniform4f(uCol, 0.22, 0.78, 0.98, 0.36);
         gl.bindBuffer(gl.ARRAY_BUFFER, vboBackEdges);
@@ -1387,7 +1410,16 @@
       beaconData.push(posArray3D[selectedGateId * 3], posArray3D[selectedGateId * 3 + 1], posArray3D[selectedGateId * 3 + 2], 1.0, 1.0, 1.0, 0.0);
       if (selectedGateId >= G.nIn) {
         const g = selectedGateId - G.nIn, base = g * G.lutK;
+        const am = G.activeMask[g];
         for (let k = 0; k < G.lutK; k++) {
+          if ((am >> k) & 1) continue;
+          const src = G.inputs[base + k];
+          if (src < G.totalGates) {
+            beaconData.push(posArray3D[src * 3], posArray3D[src * 3 + 1], posArray3D[src * 3 + 2], DC_RGB[0], DC_RGB[1], DC_RGB[2], 0.0);
+          }
+        }
+        for (let k = 0; k < G.lutK; k++) {
+          if (!((am >> k) & 1)) continue;
           const src = G.inputs[base + k];
           if (src < G.totalGates) {
             const c = PIN_RGB[k % 6];
@@ -1609,9 +1641,9 @@
   const gl2 = coneC.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
   let gl2ProgPts = null, gl2ProgPick = null, gl2ProgLines = null, gl2ProgColLines = null;
   let c2Pos = null, c2Col = null, c2Pick = null;
-  let c2Back = null, c2Fwd = null, c2Direct = null, c2Beacon = null;
+  let c2Back = null, c2Fwd = null, c2Direct = null, c2DirectDc = null, c2Beacon = null;
   let c2PickFBO = null, c2PickTex = null, c2PickW = 0, c2PickH = 0;
-  let c2NodeCount = 0, c2BackVerts = 0, c2FwdVerts = 0, c2DirectVerts = 0;
+  let c2NodeCount = 0, c2BackVerts = 0, c2FwdVerts = 0, c2DirectVerts = 0, c2DirectDcVerts = 0;
   let posArray2D = null;
   let depthStartX2D = null;
   let worldW2D = 2.0, worldH2D = 2.0;
@@ -1731,6 +1763,7 @@
     c2Back = gl2.createBuffer();
     c2Fwd = gl2.createBuffer();
     c2Direct = gl2.createBuffer();
+    c2DirectDc = gl2.createBuffer();
     c2Beacon = gl2.createBuffer();
     c2PickFBO = gl2.createFramebuffer();
     c2PickTex = gl2.createTexture();
@@ -1818,11 +1851,11 @@
     for (let id = 0; id < total; id++) {
       let c;
       const cm = G.coneMask[id];
-      const pinIdx = selPinMap.get(id);
+      const pinInfo = selPinMap.get(id);
       if (id === selectedGateId) {
         c = [1.0, 1.0, 1.0];
-      } else if (pinIdx !== undefined) {
-        c = PIN_RGB[pinIdx % 6];
+      } else if (pinInfo !== undefined) {
+        c = pinInfo.active ? PIN_RGB[pinInfo.k % 6] : DC_RGB;
       } else if (id >= total - G.nOut) {
         c = [1.0, 0.78, 0.12];
       } else if (cm === 1) {
@@ -1860,21 +1893,31 @@
     c2FwdVerts = upload2DLines(G.fwdEdges, c2Fwd);
 
     const directData = [];
+    const directDcData = [];
     if (selectedGateId >= G.nIn && selectedGateId < total) {
       const g = selectedGateId - G.nIn, base = g * G.lutK;
+      const am = G.activeMask[g];
       const tx = posArray2D[selectedGateId * 2], ty = posArray2D[selectedGateId * 2 + 1];
       for (let k = 0; k < G.lutK; k++) {
         const src = G.inputs[base + k];
         if (src < total) {
-          const c = PIN_RGB[k % 6];
-          directData.push(posArray2D[src * 2], posArray2D[src * 2 + 1], c[0], c[1], c[2]);
-          directData.push(tx, ty, c[0], c[1], c[2]);
+          if ((am >> k) & 1) {
+            const c = PIN_RGB[k % 6];
+            directData.push(posArray2D[src * 2], posArray2D[src * 2 + 1], c[0], c[1], c[2]);
+            directData.push(tx, ty, c[0], c[1], c[2]);
+          } else {
+            directDcData.push(posArray2D[src * 2], posArray2D[src * 2 + 1]);
+            directDcData.push(tx, ty);
+          }
         }
       }
     }
     c2DirectVerts = directData.length / 5;
     gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Direct);
     gl2.bufferData(gl2.ARRAY_BUFFER, new Float32Array(directData), gl2.DYNAMIC_DRAW);
+    c2DirectDcVerts = directDcData.length / 2;
+    gl2.bindBuffer(gl2.ARRAY_BUFFER, c2DirectDc);
+    gl2.bufferData(gl2.ARRAY_BUFFER, new Float32Array(directDcData), gl2.DYNAMIC_DRAW);
   }
 
   function buildAllOutputsSubgraph() {
@@ -2007,8 +2050,8 @@
     gl2.vertexAttribPointer(lCol, 3, gl2.FLOAT, false, 0, 0);
     gl2.drawArrays(gl2.POINTS, 0, c2NodeCount);
 
-    // 2. Draw traced backward (cyan) and forward (amber) fibers ON TOP of nodes!
-    if (c2BackVerts > 0 || c2FwdVerts > 0) {
+    // 2. Draw traced backward (cyan), forward (amber), and don't-care (gray) fibers ON TOP of nodes!
+    if (c2BackVerts > 0 || c2FwdVerts > 0 || c2DirectDcVerts > 0) {
       gl2.useProgram(gl2ProgLines);
       gl2.uniform2f(gl2.getUniformLocation(gl2ProgLines, "uPan"), cam2D.panX, cam2D.panY);
       gl2.uniform2f(gl2.getUniformLocation(gl2ProgLines, "uScale"), scX, scY);
@@ -2026,6 +2069,12 @@
         gl2.bindBuffer(gl2.ARRAY_BUFFER, c2Fwd);
         gl2.vertexAttribPointer(loc, 2, gl2.FLOAT, false, 0, 0);
         gl2.drawArrays(gl2.LINES, 0, c2FwdVerts);
+      }
+      if (c2DirectDcVerts > 0) {
+        gl2.uniform4f(uCol, 0.50, 0.56, 0.65, 0.55);
+        gl2.bindBuffer(gl2.ARRAY_BUFFER, c2DirectDc);
+        gl2.vertexAttribPointer(loc, 2, gl2.FLOAT, false, 0, 0);
+        gl2.drawArrays(gl2.LINES, 0, c2DirectDcVerts);
       }
       gl2.disableVertexAttribArray(loc);
     }
@@ -2048,7 +2097,16 @@
       const bData = [posArray2D[selectedGateId * 2], posArray2D[selectedGateId * 2 + 1], 1.0, 1.0, 1.0];
       if (selectedGateId >= G.nIn) {
         const g = selectedGateId - G.nIn, base = g * G.lutK;
+        const am = G.activeMask[g];
         for (let k = 0; k < G.lutK; k++) {
+          if ((am >> k) & 1) continue;
+          const src = G.inputs[base + k];
+          if (src < G.totalGates) {
+            bData.push(posArray2D[src * 2], posArray2D[src * 2 + 1], DC_RGB[0], DC_RGB[1], DC_RGB[2]);
+          }
+        }
+        for (let k = 0; k < G.lutK; k++) {
+          if (!((am >> k) & 1)) continue;
           const src = G.inputs[base + k];
           if (src < G.totalGates) {
             const c = PIN_RGB[k % 6];
@@ -2109,7 +2167,14 @@
       drawBadge(selectedGateId, "? ", "#ffffff");
       if (selectedGateId >= G.nIn) {
         const g = selectedGateId - G.nIn, base = g * G.lutK;
+        const am = G.activeMask[g];
         for (let k = 0; k < G.lutK; k++) {
+          if ((am >> k) & 1) continue;
+          const src = G.inputs[base + k];
+          if (src < G.totalGates) drawBadge(src, `P${k}(DC) `, DC_HEX);
+        }
+        for (let k = 0; k < G.lutK; k++) {
+          if (!((am >> k) & 1)) continue;
           const src = G.inputs[base + k];
           if (src < G.totalGates) drawBadge(src, `P${k} `, PIN_HEX[k % 6]);
         }
@@ -2163,10 +2228,10 @@
     for (let k = 0; k < G.lutK; k++) {
       const src = G.inputs[g * G.lutK + k];
       const active = (am >> k) & 1;
-      const pCol = PIN_HEX[k % 6];
+      const pCol = active ? PIN_HEX[k % 6] : DC_HEX;
       pinsHtml += `<div style="display:flex;justify-content:space-between;align-items:center;color:${active ? '#e2e8f0' : '#64748b'}">
-        <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${pCol};margin-right:5px;vertical-align:middle"></span>pin ${k} ${active ? "?" : "?"}</span>
-        <span style="cursor:pointer;color:${pCol};text-decoration:underline;font-weight:600" onclick="window.__jumpGate(${src})">${src < G.nIn ? "IN[" + src + "]" : "G" + src}</span>
+        <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${pCol};margin-right:5px;vertical-align:middle"></span>pin ${k} ${active ? "●" : "○ DC"}</span>
+        <span style="cursor:pointer;color:${pCol};text-decoration:underline;font-weight:${active ? 600 : 400}" onclick="window.__jumpGate(${src})">${src < G.nIn ? "IN[" + src + "]" : "G" + src}</span>
       </div>`;
     }
 
@@ -2193,7 +2258,7 @@
       <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:6px 8px;border-radius:6px;border:1px solid var(--border);margin-bottom:8px">${pinsHtml}</div>
       <div style="font-size:10px;font-weight:600;color:var(--muted);margin-bottom:4px">Downstream Fanout (${fmt(s1 - s0)})</div>
       <div style="font-family:var(--mono);font-size:11px;background:#070b12;padding:6px 8px;border-radius:6px;border:1px solid var(--border);margin-bottom:8px;line-height:1.6">${childLinks.length ? childLinks.join("") : '<span style="color:#475569">None (terminal output)</span>'}</div>
-      <div style="font-size:10px;font-weight:600;color:var(--muted)">64-Bit Truth Table (8?8, addr 0..63)</div>
+      <div style="font-size:10px;font-weight:600;color:var(--muted)">64-Bit Truth Table (8×8, addr 0..63)</div>
       <div class="tt-grid">${cells}</div>
     `;
     panel.scrollTop = 0;

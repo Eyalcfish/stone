@@ -7,6 +7,31 @@ static inline bool calcTT(uint8_t input, uint64_t tt) {
 }
 
 #if defined(__AVX2__)
+static inline __m256i calcTT6_avx2_32_fast(
+    __m256i v0, __m256i v1, __m256i v2,
+    __m256i v3, __m256i v4, __m256i v5,
+    uint64_t tt,
+    __m256i bit_lut,
+    __m256i ones
+) {
+    // Each byte of v0..v5 is 0x00 or 0x01, so slli_epi16 by 1 or 2 has zero cross-byte bleed.
+    __m256i bit_idx = _mm256_or_si256(
+        _mm256_or_si256(v0, _mm256_add_epi8(v1, v1)),
+        _mm256_slli_epi16(v2, 2)
+    );
+    __m256i byte_idx = _mm256_or_si256(
+        _mm256_or_si256(v3, _mm256_add_epi8(v4, v4)),
+        _mm256_slli_epi16(v5, 2)
+    );
+
+    __m256i tt_vec = _mm256_set1_epi64x(static_cast<long long>(tt));
+    __m256i sel_byte = _mm256_shuffle_epi8(tt_vec, byte_idx);
+    __m256i bit_mask = _mm256_shuffle_epi8(bit_lut, bit_idx);
+    __m256i hit = _mm256_and_si256(sel_byte, bit_mask);
+    // hit is either 0 or a single power-of-two bit in [1..128]; min_epu8(hit, 1) maps 0->0, >=1->1 in 1 op.
+    return _mm256_min_epu8(hit, ones);
+}
+
 // Evaluates a 6-input (or k<=6) LUT truth table across 32 parallel lanes in one __m256i.
 // Each byte of v0..v5 must be 0x00 or 0x01. Returns 0x00 or 0x01 per byte lane.
 static inline __m256i calcTT6_avx2_32(
@@ -21,24 +46,7 @@ static inline __m256i calcTT6_avx2_32(
         1, 2, 4, 8, 16, 32, 64, static_cast<char>(128)
     );
     const __m256i ones = _mm256_set1_epi8(1);
-
-    // bit_idx = v0 + 2*v1 + 4*v2  (in 0..7)
-    __m256i v1_x2 = _mm256_add_epi8(v1, v1);
-    __m256i v2_x2 = _mm256_add_epi8(v2, v2);
-    __m256i v2_x4 = _mm256_add_epi8(v2_x2, v2_x2);
-    __m256i bit_idx = _mm256_or_si256(_mm256_or_si256(v0, v1_x2), v2_x4);
-
-    // byte_idx = v3 + 2*v4 + 4*v5 (in 0..7)
-    __m256i v4_x2 = _mm256_add_epi8(v4, v4);
-    __m256i v5_x2 = _mm256_add_epi8(v5, v5);
-    __m256i v5_x4 = _mm256_add_epi8(v5_x2, v5_x2);
-    __m256i byte_idx = _mm256_or_si256(_mm256_or_si256(v3, v4_x2), v5_x4);
-
-    __m256i tt_vec = _mm256_set1_epi64x(static_cast<long long>(tt));
-    __m256i sel_byte = _mm256_shuffle_epi8(tt_vec, byte_idx);
-    __m256i bit_mask = _mm256_shuffle_epi8(bit_lut, bit_idx);
-    __m256i hit = _mm256_and_si256(sel_byte, bit_mask);
-    return _mm256_and_si256(_mm256_cmpeq_epi8(hit, bit_mask), ones);
+    return calcTT6_avx2_32_fast(v0, v1, v2, v3, v4, v5, tt, bit_lut, ones);
 }
 
 // Generic k<=6 LUT evaluator across 32 parallel byte lanes (0x00 or 0x01 per lane).

@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
 	add_compile_options(/W4 /O2 /arch:AVX2)
 else()
-	add_compile_options(-Wall -Wextra -Wno-ignored-attributes -O3 -mavx2)
+	add_compile_options(-Wall -Wextra -Wno-ignored-attributes -O3 -mavx2 -mbmi2)
 endif()
 
 # Core Library
@@ -43,3 +43,8 @@ add_executable(stone_benchmark
 )
 target_include_directories(stone_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_link_libraries(stone_benchmark PRIVATE stone_lib)
+
+add_executable(stone_bench_argus
+	tests/bench_argus.cpp
+)
+target_link_libraries(stone_bench_argus PRIVATE stone_lib)

@@ -1,6 +1,8 @@
 #include "utils.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <ios>
@@ -9,182 +11,381 @@
 
 Stone::Stone(const std::string& path) {
 	std::ifstream file(path, std::ios::binary | std::ios::ate);
-
 	long long size = file.tellg();
-
 	file.seekg(0, std::ios::beg);
 
-	std::vector<char> buffer(size);
-
+	std::vector<char> buffer(static_cast<size_t>(size));
 	file.read(buffer.data(), size);
-
 	file.close();
 
 	char* data = buffer.data();
+	this->stbHeader = ((StbHeader*)data)[0];
 
-	this->stbHeader = ((StbHeader*) data)[0];
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t K = this->stbHeader.LUTK;
+	const uint32_t pebbleSize = (K + 1) * sizeof(uint64_t);
+	const uint32_t inputPebbleSize = sizeof(uint64_t);
 
-	uint32_t pebbleSize = (this->stbHeader.LUTK+1)*sizeof(uint64_t); // bytes(inputs*pointer size + 1 for the tt), IMPORTANT: this assume its an x64 system
-	uint32_t inputPebbleSize = sizeof(uint64_t);
-
-	uint32_t bufferSize = size - sizeof(StbHeader); // pebbleSize*(this->stbHeader.amountOfGates-this->stbHeader.amountOfInputs) + inputPebbleSize*this->stbHeader.amountOfInputs; // the size of the buffer
-	this->pebbles = (Pebble*) malloc(bufferSize); // Allocate the slab buffer for all of the LUTs
-
+	const size_t bufferSize = static_cast<size_t>(size) - sizeof(StbHeader);
+	this->pebbles = (Pebble*)malloc(bufferSize);
 	memcpy(this->pebbles, data + sizeof(StbHeader), bufferSize);
 
 	this->inputs = this->pebbles;
-	this->hiddens = (Pebble*)((char*)(this->pebbles)+(inputPebbleSize*this->stbHeader.amountOfInputs)); // Points to the first hidden gate
+	this->hiddens = (Pebble*)((char*)(this->pebbles) + (static_cast<size_t>(inputPebbleSize) * nIn));
 
-	for (uint32_t i = 0 ; i < this->stbHeader.amountOfGates-this->stbHeader.amountOfInputs ; i++) {
-		Pebble* currentHidden = (Pebble*)((char*)this->hiddens + i * pebbleSize);
-
-		for (uint32_t j = 0 ; j < this->stbHeader.LUTK ; j++) {
-			uint64_t id = (uint64_t)currentHidden->inputs[j]; // treat the pointer as a normal id
-
-			if(id < this->stbHeader.amountOfInputs) { // Input pebble
-				currentHidden->inputs[j] = &this->inputs[id]; // take the address of the id'th input
-			} else { // Hidden pebble
-				id -= this->stbHeader.amountOfInputs;
-				currentHidden->inputs[j] = &this->hiddens[id] + id*this->stbHeader.LUTK; // take the address of the id'th hidden gate
+	const uint32_t numHiddens = this->stbHeader.amountOfGates - nIn;
+	for (uint32_t i = 0; i < numHiddens; i++) {
+		Pebble* currentHidden = (Pebble*)((char*)this->hiddens + static_cast<size_t>(i) * pebbleSize);
+		for (uint32_t j = 0; j < K; j++) {
+			uint64_t id = (uint64_t)currentHidden->inputs[j];
+			if (id < nIn) {
+				currentHidden->inputs[j] = &this->inputs[id];
+			} else {
+				id -= nIn;
+				currentHidden->inputs[j] = &this->hiddens[id] + id * K;
 			}
 		}
 	}
 
-	uint32_t numHiddens = this->stbHeader.amountOfGates - this->stbHeader.amountOfInputs;
-	this->outputs = (Pebble*)((char*)this->hiddens + pebbleSize * (numHiddens - this->stbHeader.amountOfOutputs));
-
-	this->cache.resize(numHiddens*2);
-
-	this->initInference();
+	this->outputs = (Pebble*)((char*)this->hiddens + static_cast<size_t>(pebbleSize) * (numHiddens - this->stbHeader.amountOfOutputs));
+	this->buildFlatIR();
 }
 
-bool Stone::pebbleProcess(Pebble* self) {
-	if (self >= this->hiddens) {
-		//caching
-		uint32_t index = ((self - this->hiddens) / (this->stbHeader.LUTK+1)) * 2;
-
-		if (this->cache[index]) {
-			//log
-			this->lutStack.push_back(0);
-			this->lutStack.push_back(cacheTransMap[(uint64_t)self]);
-
-			return this->cache[index+1];
-		}
-
-		if (self->tt == 0 || self->tt == -1) {
-			this->lutStack.push_back(0);
-			this->lutStack.push_back(this->stbHeader.amountOfInputs + (self->tt&1)); // get the false(at place [sizeofinputs]) if tt 0, get [sizeofinputs+1] if tt 1
-			return self->tt;
-		}
-
-		uint8_t input = 0;
-		for(int i = 0 ; i < this->stbHeader.LUTK ; i++) { // pack all of the values of the former gates
-			input |= this->pebbleProcess(self->inputs[i]) << i;
-		}
-
-		bool res = calcTT(input, self->tt);
-
-		// log
-		this->lutStack.push_back(self->tt); // push the tt of the current calculation
-		this->cacheTransMap[(uint64_t)self] = this->cacheStack.size(); // for future tracing, save the node's pointer with the index of the cached result
-		this->cacheStack.push_back(res); // push the result of this node's into the cache(mostly used to raise the size)
-
-		this->cache[index++] = true;
-		this->cache[index] = res;
-		return res; // calc the tt result
-	} // -1 >> 1
-
-	//log
-	this->lutStack.push_back(0); // lookup from cache
-	this->lutStack.push_back(self - this->inputs); // which input to read from
-
-	return this->value[self - this->inputs]; // get the value directly from value if its a input node
+Stone::~Stone() {
+	if (this->pebbles) {
+		free(this->pebbles);
+		this->pebbles = nullptr;
+	}
 }
 
-std::vector<bool> Stone::initInference() {
-	uint32_t pebbleSize = (this->stbHeader.LUTK+1)*sizeof(uint64_t);
-
-	this->value.resize(this->stbHeader.amountOfInputs);
-	for(int i = 0 ; i < this->stbHeader.amountOfInputs ; i++) {
-		//log
-		this->cacheStack.push_back(0); // start by saving all of the inputs in the cache(for logging in here)
+uint32_t Stone::active_gate_count() const {
+	if (this->stbHeader.LUTK == 6) {
+		return this->useU16Slots
+			? static_cast<uint32_t>(this->fastGates16.size())
+			: static_cast<uint32_t>(this->fastGates32.size());
 	}
-	this->cacheStack.push_back(false);
-	this->cacheStack.push_back(true);
+	return static_cast<uint32_t>(this->flatTT.size());
+}
 
-	std::vector<bool> output(this->stbHeader.amountOfOutputs); // initiate output vector
+void Stone::buildFlatIR() {
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t nOut = this->stbHeader.amountOfOutputs;
+	const uint32_t K = this->stbHeader.LUTK;
+	const uint32_t numHiddens = this->stbHeader.amountOfGates - nIn;
+	const uint32_t pebbleSize = (K + 1) * sizeof(uint64_t);
 
-	for(int i = 0 ; i < this->stbHeader.amountOfOutputs ; i++) {
-		bool res = this->pebbleProcess((Pebble*)((char*)this->outputs + (pebbleSize * i)));
-		output[i] = res;
+	// Wire IDs during topological construction:
+	//   [0 .. nIn - 1]     = primary inputs
+	//   nIn                = constant 0
+	//   nIn + 1            = constant 1
+	//   [nIn + 2 .. ...]   = active reachable gates in post-order DFS
+	const uint32_t CONST0 = nIn;
+	const uint32_t CONST1 = nIn + 1;
+
+	struct RawGate {
+		uint64_t tt;
+		uint32_t in[6];
+	};
+	std::vector<RawGate> rawGates;
+	rawGates.reserve(numHiddens);
+
+	// Iterative post-order DFS from all outputs (avoids stack overflow on deep DAGs and prunes dead gates)
+	std::vector<uint32_t> hiddenWire(numHiddens, UINT32_MAX);
+	std::vector<uint8_t> visited(numHiddens, 0);
+
+	auto pebbleToWire = [&](Pebble* p) -> uint32_t {
+		if (p < this->hiddens) {
+			return static_cast<uint32_t>(p - this->inputs);
+		}
+		uint32_t hIdx = static_cast<uint32_t>((reinterpret_cast<char*>(p) - reinterpret_cast<char*>(this->hiddens)) / pebbleSize);
+		return hiddenWire[hIdx];
+	};
+
+	struct Frame {
+		uint32_t hIdx;
+		uint32_t child;
+	};
+	std::vector<Frame> dfs;
+	dfs.reserve(4096);
+
+	std::vector<uint32_t> rawOutWires(nOut);
+	for (uint32_t o = 0; o < nOut; ++o) {
+		Pebble* outP = (Pebble*)((char*)this->outputs + static_cast<size_t>(pebbleSize) * o);
+		uint32_t rootIdx = static_cast<uint32_t>((reinterpret_cast<char*>(outP) - reinterpret_cast<char*>(this->hiddens)) / pebbleSize);
+		if (!visited[rootIdx]) {
+			dfs.push_back({rootIdx, 0});
+			while (!dfs.empty()) {
+				Frame& f = dfs.back();
+				Pebble* cur = (Pebble*)((char*)this->hiddens + static_cast<size_t>(f.hIdx) * pebbleSize);
+				if (f.child == 0) {
+					if (visited[f.hIdx]) {
+						dfs.pop_back();
+						continue;
+					}
+					if (cur->tt == 0ULL || cur->tt == ~0ULL) {
+						hiddenWire[f.hIdx] = (cur->tt == 0ULL) ? CONST0 : CONST1;
+						visited[f.hIdx] = 1;
+						dfs.pop_back();
+						continue;
+					}
+				}
+				if (f.child < K) {
+					Pebble* ch = cur->inputs[f.child++];
+					if (ch >= this->hiddens) {
+						uint32_t chIdx = static_cast<uint32_t>((reinterpret_cast<char*>(ch) - reinterpret_cast<char*>(this->hiddens)) / pebbleSize);
+						if (!visited[chIdx]) {
+							dfs.push_back({chIdx, 0});
+						}
+					}
+				} else {
+					RawGate rg{};
+					rg.tt = cur->tt;
+					for (uint32_t k = 0; k < K; ++k) {
+						rg.in[k] = pebbleToWire(cur->inputs[k]);
+					}
+					uint32_t wId = static_cast<uint32_t>(nIn + 2 + rawGates.size());
+					rawGates.push_back(rg);
+					hiddenWire[f.hIdx] = wId;
+					visited[f.hIdx] = 1;
+					dfs.pop_back();
+				}
+			}
+		}
+		rawOutWires[o] = hiddenWire[rootIdx];
 	}
 
-	std::fill(this->cache.begin(), this->cache.end(), false);
+	const uint32_t nActive = static_cast<uint32_t>(rawGates.size());
+	const uint32_t totalRawWires = nIn + 2 + nActive;
 
-	this->valueStack.clear();
-	this->cacheStack.clear();
-	std::unordered_map<uint64_t, uint64_t>().swap(this->cacheTransMap); // completely frees the map by keeping it out of context
+	// Compute last-use gate index for every wire (liveness analysis)
+	std::vector<uint32_t> lastUse(totalRawWires, 0);
+	std::vector<uint8_t> isOutputWire(totalRawWires, 0);
+	for (uint32_t i = 0; i < nActive; ++i) {
+		for (uint32_t k = 0; k < K; ++k) {
+			lastUse[rawGates[i].in[k]] = i;
+		}
+	}
+	for (uint32_t o = 0; o < nOut; ++o) {
+		isOutputWire[rawOutWires[o]] = 1;
+	}
 
-	// Precompute exact stack bounds for zero-allocation AVX2 inference
-	size_t curCache = this->stbHeader.amountOfInputs + 2;
-	size_t curVal = 0;
-	size_t peakVal = this->stbHeader.amountOfOutputs;
-	for (size_t pc = 0; pc < this->lutStack.size(); pc++) {
-		if (this->lutStack[pc] == 0) {
-			pc++;
-			curVal++;
-			if (curVal > peakVal) peakVal = curVal;
+	// Linear-scan LIFO register/slot allocator:
+	// Shrinks live wire buffer from O(N_gates) (~475k) down to O(max_cutwidth) (~5k-12k),
+	// fitting scalar wires in L1 cache, AVX2 wires in L2 cache, and wire indices in uint16_t!
+	std::vector<uint32_t> wireToSlot(totalRawWires, UINT32_MAX);
+	for (uint32_t i = 0; i < nIn + 2; ++i) {
+		wireToSlot[i] = i;
+	}
+	uint32_t nextSlot = nIn + 2;
+	std::vector<uint32_t> freeSlots;
+	freeSlots.reserve(8192);
+
+	std::vector<uint32_t> allocIn(static_cast<size_t>(nActive) * K);
+	std::vector<uint32_t> allocOut(nActive);
+
+	for (uint32_t i = 0; i < nActive; ++i) {
+		const RawGate& rg = rawGates[i];
+		for (uint32_t k = 0; k < K; ++k) {
+			allocIn[static_cast<size_t>(i) * K + k] = wireToSlot[rg.in[k]];
+		}
+		// Release dead input slots (LIFO order keeps recently-written slots hot in L1/L2)
+		for (uint32_t k = 0; k < K; ++k) {
+			uint32_t w = rg.in[k];
+			if (w >= nIn + 2 && !isOutputWire[w] && lastUse[w] == i) {
+				// Guard against duplicate pin freeing the same slot twice
+				uint32_t s = wireToSlot[w];
+				if (s != UINT32_MAX) {
+					freeSlots.push_back(s);
+					wireToSlot[w] = UINT32_MAX;
+				}
+			}
+		}
+		uint32_t outSlot;
+		if (!freeSlots.empty()) {
+			outSlot = freeSlots.back();
+			freeSlots.pop_back();
 		} else {
-			curVal = curVal - this->stbHeader.LUTK + 1;
-			curCache++;
+			outSlot = nextSlot++;
+		}
+		wireToSlot[nIn + 2 + i] = outSlot;
+		allocOut[i] = outSlot;
+	}
+
+	this->maxLiveSlots = nextSlot;
+	this->outputSlots.resize(nOut);
+	for (uint32_t o = 0; o < nOut; ++o) {
+		this->outputSlots[o] = wireToSlot[rawOutWires[o]];
+	}
+
+	if (K == 6) {
+		if (this->maxLiveSlots <= 65535) {
+			this->useU16Slots = true;
+			this->fastGates16.resize(nActive);
+			for (uint32_t i = 0; i < nActive; ++i) {
+				FastGate6U16& fg = this->fastGates16[i];
+				fg.tt = rawGates[i].tt;
+				for (uint32_t k = 0; k < 6; ++k) {
+					fg.in[k] = static_cast<uint16_t>(allocIn[static_cast<size_t>(i) * 6 + k]);
+				}
+				fg.out = static_cast<uint16_t>(allocOut[i]);
+				fg._pad = 0;
+			}
+		} else {
+			this->useU16Slots = false;
+			this->fastGates32.resize(nActive);
+			for (uint32_t i = 0; i < nActive; ++i) {
+				FastGate6U32& fg = this->fastGates32[i];
+				fg.tt = rawGates[i].tt;
+				for (uint32_t k = 0; k < 6; ++k) {
+					fg.in[k] = allocIn[static_cast<size_t>(i) * 6 + k];
+				}
+				fg.out = allocOut[i];
+			}
+		}
+	} else {
+		this->flatTT.resize(nActive);
+		for (uint32_t i = 0; i < nActive; ++i) {
+			this->flatTT[i] = rawGates[i].tt;
+		}
+		this->flatIn = std::move(allocIn);
+		this->flatOut = std::move(allocOut);
+	}
+
+	// Preallocate zero-malloc inference buffers
+	this->wireBuf.assign(this->maxLiveSlots, 0);
+	this->outU8Buf.assign(nOut, 0);
+#if defined(__AVX2__)
+	this->avxWireBuf.resize(this->maxLiveSlots);
+#endif
+	this->batchIn32.assign(static_cast<size_t>(nIn) * 32, 0);
+	this->batchOut32.assign(static_cast<size_t>(nOut) * 32, 0);
+}
+
+void Stone::inference_u8(const uint8_t* inputs_u8, uint8_t* outputs_u8) {
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t nOut = this->stbHeader.amountOfOutputs;
+	const uint8_t K = this->stbHeader.LUTK;
+
+	uint8_t* __restrict w = this->wireBuf.data();
+	if (inputs_u8 != w) {
+		for (uint32_t i = 0; i < nIn; ++i) {
+			w[i] = inputs_u8[i] & 1U;
 		}
 	}
-	this->maxCacheStackSize = curCache;
-	this->maxValueStackDepth = peakVal;
-#if defined(__AVX2__)
-	this->avxCacheStack.resize(this->maxCacheStackSize);
-	this->avxValueStack.resize(this->maxValueStackDepth);
-#endif
+	w[nIn] = 0;
+	w[nIn + 1] = 1;
 
-	return output;
-};
+	if (K == 6) {
+		if (this->useU16Slots) {
+			const FastGate6U16* __restrict g = this->fastGates16.data();
+			const size_t n = this->fastGates16.size();
+			size_t i = 0;
+			for (; i + 3 < n; i += 4) {
+				{
+					const FastGate6U16& gi = g[i];
+					const uint32_t idx =
+						static_cast<uint32_t>(w[gi.in[0]]) |
+						(static_cast<uint32_t>(w[gi.in[1]]) << 1) |
+						(static_cast<uint32_t>(w[gi.in[2]]) << 2) |
+						(static_cast<uint32_t>(w[gi.in[3]]) << 3) |
+						(static_cast<uint32_t>(w[gi.in[4]]) << 4) |
+						(static_cast<uint32_t>(w[gi.in[5]]) << 5);
+					w[gi.out] = static_cast<uint8_t>((gi.tt >> idx) & 1ULL);
+				}
+				{
+					const FastGate6U16& gi = g[i + 1];
+					const uint32_t idx =
+						static_cast<uint32_t>(w[gi.in[0]]) |
+						(static_cast<uint32_t>(w[gi.in[1]]) << 1) |
+						(static_cast<uint32_t>(w[gi.in[2]]) << 2) |
+						(static_cast<uint32_t>(w[gi.in[3]]) << 3) |
+						(static_cast<uint32_t>(w[gi.in[4]]) << 4) |
+						(static_cast<uint32_t>(w[gi.in[5]]) << 5);
+					w[gi.out] = static_cast<uint8_t>((gi.tt >> idx) & 1ULL);
+				}
+				{
+					const FastGate6U16& gi = g[i + 2];
+					const uint32_t idx =
+						static_cast<uint32_t>(w[gi.in[0]]) |
+						(static_cast<uint32_t>(w[gi.in[1]]) << 1) |
+						(static_cast<uint32_t>(w[gi.in[2]]) << 2) |
+						(static_cast<uint32_t>(w[gi.in[3]]) << 3) |
+						(static_cast<uint32_t>(w[gi.in[4]]) << 4) |
+						(static_cast<uint32_t>(w[gi.in[5]]) << 5);
+					w[gi.out] = static_cast<uint8_t>((gi.tt >> idx) & 1ULL);
+				}
+				{
+					const FastGate6U16& gi = g[i + 3];
+					const uint32_t idx =
+						static_cast<uint32_t>(w[gi.in[0]]) |
+						(static_cast<uint32_t>(w[gi.in[1]]) << 1) |
+						(static_cast<uint32_t>(w[gi.in[2]]) << 2) |
+						(static_cast<uint32_t>(w[gi.in[3]]) << 3) |
+						(static_cast<uint32_t>(w[gi.in[4]]) << 4) |
+						(static_cast<uint32_t>(w[gi.in[5]]) << 5);
+					w[gi.out] = static_cast<uint8_t>((gi.tt >> idx) & 1ULL);
+				}
+			}
+			for (; i < n; ++i) {
+				const FastGate6U16& gi = g[i];
+				const uint32_t idx =
+					static_cast<uint32_t>(w[gi.in[0]]) |
+					(static_cast<uint32_t>(w[gi.in[1]]) << 1) |
+					(static_cast<uint32_t>(w[gi.in[2]]) << 2) |
+					(static_cast<uint32_t>(w[gi.in[3]]) << 3) |
+					(static_cast<uint32_t>(w[gi.in[4]]) << 4) |
+					(static_cast<uint32_t>(w[gi.in[5]]) << 5);
+				w[gi.out] = static_cast<uint8_t>((gi.tt >> idx) & 1ULL);
+			}
+		} else {
+			const FastGate6U32* __restrict g = this->fastGates32.data();
+			const size_t n = this->fastGates32.size();
+			for (size_t i = 0; i < n; ++i) {
+				const FastGate6U32& gi = g[i];
+				const uint32_t idx =
+					static_cast<uint32_t>(w[gi.in[0]]) |
+					(static_cast<uint32_t>(w[gi.in[1]]) << 1) |
+					(static_cast<uint32_t>(w[gi.in[2]]) << 2) |
+					(static_cast<uint32_t>(w[gi.in[3]]) << 3) |
+					(static_cast<uint32_t>(w[gi.in[4]]) << 4) |
+					(static_cast<uint32_t>(w[gi.in[5]]) << 5);
+				w[gi.out] = static_cast<uint8_t>((gi.tt >> idx) & 1ULL);
+			}
+		}
+	} else {
+		const size_t n = this->flatTT.size();
+		const uint64_t* __restrict tt = this->flatTT.data();
+		const uint32_t* __restrict in = this->flatIn.data();
+		const uint32_t* __restrict out = this->flatOut.data();
+		for (size_t i = 0; i < n; ++i) {
+			uint32_t idx = 0;
+			const uint32_t* pins = in + i * K;
+			for (uint8_t k = 0; k < K; ++k) {
+				idx |= (static_cast<uint32_t>(w[pins[k]]) << k);
+			}
+			w[out[i]] = static_cast<uint8_t>((tt[i] >> idx) & 1ULL);
+		}
+	}
+
+	for (uint32_t o = 0; o < nOut; ++o) {
+		outputs_u8[o] = w[this->outputSlots[o]];
+	}
+}
 
 std::vector<bool> Stone::inference(std::vector<bool> &input) {
-	this->cacheStack.clear();
-	this->valueStack.clear();
+	const uint32_t nIn = this->stbHeader.amountOfInputs;
+	const uint32_t nOut = this->stbHeader.amountOfOutputs;
 
-	for (uint32_t i = 0; i < this->stbHeader.amountOfInputs; i++) {
-		this->cacheStack.push_back(input[i]);
+	uint8_t* __restrict w = this->wireBuf.data();
+	for (uint32_t i = 0; i < nIn; ++i) {
+		w[i] = input[i] ? 1 : 0;
 	}
-	this->cacheStack.push_back(false); // index: amountOfInputs (constant 0)
-	this->cacheStack.push_back(true);  // index: amountOfInputs + 1 (constant 1)
+	this->inference_u8(w, this->outU8Buf.data());
 
-	for (size_t pc = 0; pc < this->lutStack.size(); pc++) {
-		uint64_t opcode = this->lutStack[pc];
-
-		if (opcode == 0) { // load a value from the cache
-			uint64_t cacheIdx = this->lutStack[++pc]; // read the index of the specified cache value
-			this->valueStack.push_back(this->cacheStack[cacheIdx]); // load the cached value onto the value stack
-		} else { // run an tt on the last K values
-			uint8_t packedInput = 0;
-			size_t baseIdx = this->valueStack.size() - this->stbHeader.LUTK; // get the value of the first input
-
-			for (uint8_t k = 0; k < this->stbHeader.LUTK; k++) { // pack the values for the calcTT function
-				packedInput |= (this->valueStack[baseIdx + k] << k);
-			}
-
-			bool res = calcTT(packedInput, opcode); // calculate the value
-			this->valueStack.resize(baseIdx);
-			this->valueStack.push_back(res);  // push the results into the value stack
-			this->cacheStack.push_back(res);  // push the results into the cache stack
-		}
+	std::vector<bool> output(nOut);
+	for (uint32_t o = 0; o < nOut; ++o) {
+		output[o] = (this->outU8Buf[o] != 0);
 	}
-
-	std::vector<bool> output(this->stbHeader.amountOfOutputs);
-	for (uint32_t i = 0; i < this->stbHeader.amountOfOutputs; i++) { // peel the final values from the bottom of the value stack
-		output[i] = this->valueStack[i];
-	}
-
 	return output;
 }
 
@@ -194,93 +395,122 @@ void Stone::inference_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32) {
 	const uint32_t nOut = this->stbHeader.amountOfOutputs;
 	const uint8_t K = this->stbHeader.LUTK;
 
-	__m256i* cachePtr = this->avxCacheStack.data();
-	__m256i* valPtr = this->avxValueStack.data();
+	__m256i* __restrict w = this->avxWireBuf.data();
 
 	const __m256i ones = _mm256_set1_epi8(1);
+	const __m256i bit_lut = _mm256_setr_epi8(
+		1, 2, 4, 8, 16, 32, 64, static_cast<char>(128),
+		1, 2, 4, 8, 16, 32, 64, static_cast<char>(128),
+		1, 2, 4, 8, 16, 32, 64, static_cast<char>(128),
+		1, 2, 4, 8, 16, 32, 64, static_cast<char>(128)
+	);
+
 	for (uint32_t i = 0; i < nIn; ++i) {
-		cachePtr[i] = _mm256_and_si256(
+		w[i] = _mm256_and_si256(
 			_mm256_loadu_si256(reinterpret_cast<const __m256i*>(inputs_32 + static_cast<size_t>(i) * 32)),
 			ones
 		);
 	}
-	cachePtr[nIn] = _mm256_setzero_si256();
-	cachePtr[nIn + 1] = ones;
-
-	size_t cacheSp = static_cast<size_t>(nIn) + 2;
-	size_t valSp = 0;
-	const uint64_t* stackData = this->lutStack.data();
-	const size_t stackSize = this->lutStack.size();
+	w[nIn] = _mm256_setzero_si256();
+	w[nIn + 1] = ones;
 
 	if (K == 6) {
-		for (size_t pc = 0; pc < stackSize; ++pc) {
-			const uint64_t opcode = stackData[pc];
-			if (opcode == 0) {
-				const uint64_t cacheIdx = stackData[++pc];
-				valPtr[valSp++] = cachePtr[cacheIdx];
-			} else {
-				const size_t base = valSp - 6;
-				const __m256i res = calcTT6_avx2_32(
-					valPtr[base + 0], valPtr[base + 1], valPtr[base + 2],
-					valPtr[base + 3], valPtr[base + 4], valPtr[base + 5],
-					opcode
+		if (this->useU16Slots) {
+			const FastGate6U16* __restrict g = this->fastGates16.data();
+			const size_t n = this->fastGates16.size();
+			size_t i = 0;
+			for (; i + 1 < n; i += 2) {
+				const FastGate6U16& g0 = g[i];
+				w[g0.out] = calcTT6_avx2_32_fast(
+					w[g0.in[0]], w[g0.in[1]], w[g0.in[2]],
+					w[g0.in[3]], w[g0.in[4]], w[g0.in[5]],
+					g0.tt, bit_lut, ones
 				);
-				valPtr[base] = res;
-				valSp = base + 1;
-				cachePtr[cacheSp++] = res;
+				const FastGate6U16& g1 = g[i + 1];
+				w[g1.out] = calcTT6_avx2_32_fast(
+					w[g1.in[0]], w[g1.in[1]], w[g1.in[2]],
+					w[g1.in[3]], w[g1.in[4]], w[g1.in[5]],
+					g1.tt, bit_lut, ones
+				);
+			}
+			for (; i < n; ++i) {
+				const FastGate6U16& gi = g[i];
+				w[gi.out] = calcTT6_avx2_32_fast(
+					w[gi.in[0]], w[gi.in[1]], w[gi.in[2]],
+					w[gi.in[3]], w[gi.in[4]], w[gi.in[5]],
+					gi.tt, bit_lut, ones
+				);
+			}
+		} else {
+			const FastGate6U32* __restrict g = this->fastGates32.data();
+			const size_t n = this->fastGates32.size();
+			for (size_t i = 0; i < n; ++i) {
+				const FastGate6U32& gi = g[i];
+				w[gi.out] = calcTT6_avx2_32_fast(
+					w[gi.in[0]], w[gi.in[1]], w[gi.in[2]],
+					w[gi.in[3]], w[gi.in[4]], w[gi.in[5]],
+					gi.tt, bit_lut, ones
+				);
 			}
 		}
 	} else {
-		for (size_t pc = 0; pc < stackSize; ++pc) {
-			const uint64_t opcode = stackData[pc];
-			if (opcode == 0) {
-				const uint64_t cacheIdx = stackData[++pc];
-				valPtr[valSp++] = cachePtr[cacheIdx];
-			} else {
-				const size_t base = valSp - K;
-				const __m256i res = calcTTK_avx2_32(valPtr + base, K, opcode);
-				valPtr[base] = res;
-				valSp = base + 1;
-				cachePtr[cacheSp++] = res;
+		const size_t n = this->flatTT.size();
+		const uint64_t* __restrict tt = this->flatTT.data();
+		const uint32_t* __restrict in = this->flatIn.data();
+		const uint32_t* __restrict out = this->flatOut.data();
+		__m256i tmp[6];
+		for (size_t i = 0; i < n; ++i) {
+			const uint32_t* pins = in + i * K;
+			for (uint8_t k = 0; k < K; ++k) {
+				tmp[k] = w[pins[k]];
 			}
+			w[out[i]] = calcTTK_avx2_32(tmp, K, tt[i]);
 		}
 	}
 
-	for (uint32_t i = 0; i < nOut; ++i) {
-		_mm256_storeu_si256(reinterpret_cast<__m256i*>(outputs_32 + static_cast<size_t>(i) * 32), valPtr[i]);
+	for (uint32_t o = 0; o < nOut; ++o) {
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(outputs_32 + static_cast<size_t>(o) * 32), w[this->outputSlots[o]]);
 	}
 #else
 	const uint32_t nIn = this->stbHeader.amountOfInputs;
 	const uint32_t nOut = this->stbHeader.amountOfOutputs;
-	std::vector<bool> in_b(nIn);
+	std::vector<uint8_t> in_u(nIn), out_u(nOut);
 	for (uint32_t lane = 0; lane < 32; ++lane) {
 		for (uint32_t i = 0; i < nIn; ++i) {
-			in_b[i] = (inputs_32[static_cast<size_t>(i) * 32 + lane] & 1U) != 0;
+			in_u[i] = inputs_32[static_cast<size_t>(i) * 32 + lane] & 1U;
 		}
-		std::vector<bool> out_b = this->inference(in_b);
+		this->inference_u8(in_u.data(), out_u.data());
 		for (uint32_t o = 0; o < nOut; ++o) {
-			outputs_32[static_cast<size_t>(o) * 32 + lane] = out_b[o] ? 1 : 0;
+			outputs_32[static_cast<size_t>(o) * 32 + lane] = out_u[o];
 		}
 	}
 #endif
 }
 
 void Stone::inference_batch_avx2(const uint8_t* inputs_row_major, size_t n_samples, uint8_t* outputs_row_major) {
+	if (n_samples == 0) return;
+	if (n_samples == 1) {
+		this->inference_u8(inputs_row_major, outputs_row_major);
+		return;
+	}
+
 	const uint32_t nIn = this->stbHeader.amountOfInputs;
 	const uint32_t nOut = this->stbHeader.amountOfOutputs;
-	std::vector<uint8_t> in32(static_cast<size_t>(nIn) * 32, 0);
-	std::vector<uint8_t> out32(static_cast<size_t>(nOut) * 32, 0);
+	uint8_t* __restrict in32 = this->batchIn32.data();
+	uint8_t* __restrict out32 = this->batchOut32.data();
 
 	for (size_t s0 = 0; s0 < n_samples; s0 += 32) {
 		const size_t cnt = (s0 + 32 <= n_samples) ? 32 : (n_samples - s0);
-		std::fill(in32.begin(), in32.end(), 0);
+		if (cnt < 32) {
+			memset(in32, 0, static_cast<size_t>(nIn) * 32);
+		}
 		for (size_t lane = 0; lane < cnt; ++lane) {
 			const uint8_t* row = inputs_row_major + (s0 + lane) * nIn;
 			for (uint32_t i = 0; i < nIn; ++i) {
 				in32[static_cast<size_t>(i) * 32 + lane] = row[i] & 1U;
 			}
 		}
-		this->inference_avx2_32(in32.data(), out32.data());
+		this->inference_avx2_32(in32, out32);
 		for (size_t lane = 0; lane < cnt; ++lane) {
 			uint8_t* out_row = outputs_row_major + (s0 + lane) * nOut;
 			for (uint32_t o = 0; o < nOut; ++o) {
