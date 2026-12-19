@@ -37,96 +37,61 @@ int main(int argc, char** argv) {
     std::mt19937_64 rng(42);
     const size_t B = 32;
     std::vector<uint8_t> in_row(B * nIn);
-    std::vector<uint8_t> in_32(nIn * 32);
-    std::vector<std::vector<bool>> in_bool(B, std::vector<bool>(nIn));
     for (size_t s = 0; s < B; ++s) {
         for (uint32_t i = 0; i < nIn; ++i) {
-            uint8_t b = static_cast<uint8_t>(rng() & 1ULL);
-            in_row[s * nIn + i] = b;
-            in_32[static_cast<size_t>(i) * 32 + s] = b;
-            in_bool[s][i] = (b != 0);
+            in_row[s * nIn + i] = static_cast<uint8_t>(rng() & 1ULL);
         }
     }
 
-    // Correctness hash + parity check between scalar inference() and inference_avx2_32()
-    std::vector<uint8_t> out_32(nOut * 32, 0);
-    st.inference_avx2_32(in_32.data(), out_32.data());
+    // Correctness hash + parity check between 1-sample and 32-sample inference_batch()
+    std::vector<uint8_t> out_row(B * nOut, 0);
+    std::vector<uint8_t> out_one(nOut, 0);
+    st.inference_batch(in_row.data(), B, out_row.data());
     uint64_t hash = 1469598103934665603ULL;
     size_t mismatches = 0;
     for (size_t s = 0; s < B; ++s) {
-        auto out_b = st.inference(in_bool[s]);
+        st.inference_batch(in_row.data() + s * nIn, 1, out_one.data());
         for (uint32_t o = 0; o < nOut; ++o) {
-            uint8_t b_sc = out_b[o] ? 1 : 0;
-            uint8_t b_ax = out_32[static_cast<size_t>(o) * 32 + s] & 1U;
-            if (b_sc != b_ax) mismatches++;
+            uint8_t b_sc = out_one[o] & 1U;
+            uint8_t b_ba = out_row[s * nOut + o] & 1U;
+            if (b_sc != b_ba) mismatches++;
             hash ^= b_sc;
             hash *= 1099511628211ULL;
         }
     }
-    std::cout << "  parity(scalar vs avx2_32)=" << mismatches << "/" << (B * nOut)
+    std::cout << "  parity(1-sample vs batch-32)=" << mismatches << "/" << (B * nOut)
               << " | fnv64=0x" << std::hex << hash << std::dec << "\n";
 
-    // 1. Single-sample latency (inference)
-    const int N_SCALAR = 40;
-    std::vector<double> lat_scalar;
-    lat_scalar.reserve(N_SCALAR);
-    for (int i = 0; i < 5; ++i) st.inference(in_bool[i % B]); // warmup
-    for (int i = 0; i < N_SCALAR; ++i) {
+    // 1. Single-sample latency: inference_batch(..., 1, ...)
+    const int N_SINGLE = 40;
+    std::vector<double> lat_single;
+    lat_single.reserve(N_SINGLE);
+    for (int i = 0; i < 5; ++i) st.inference_batch(in_row.data() + (i % B) * nIn, 1, out_one.data());
+    for (int i = 0; i < N_SINGLE; ++i) {
         auto s0 = std::chrono::steady_clock::now();
-        volatile auto r = st.inference(in_bool[i % B]);
-        (void)r;
+        st.inference_batch(in_row.data() + (i % B) * nIn, 1, out_one.data());
         auto s1 = std::chrono::steady_clock::now();
-        lat_scalar.push_back(std::chrono::duration<double, std::micro>(s1 - s0).count());
+        lat_single.push_back(std::chrono::duration<double, std::micro>(s1 - s0).count());
     }
-    double sc_mean = std::accumulate(lat_scalar.begin(), lat_scalar.end(), 0.0) / N_SCALAR;
-    double sc_p50 = median(lat_scalar);
+    double single_mean = std::accumulate(lat_single.begin(), lat_single.end(), 0.0) / N_SINGLE;
+    double single_p50 = median(lat_single);
 
-    // 1b. Single-sample zero-alloc inference_u8()
-    std::vector<uint8_t> out_u8(nOut, 0);
-    std::vector<double> lat_u8;
-    lat_u8.reserve(N_SCALAR);
-    for (int i = 0; i < 5; ++i) st.inference_u8(in_row.data() + (i % B) * nIn, out_u8.data());
-    for (int i = 0; i < N_SCALAR; ++i) {
-        auto s0 = std::chrono::steady_clock::now();
-        st.inference_u8(in_row.data() + (i % B) * nIn, out_u8.data());
-        auto s1 = std::chrono::steady_clock::now();
-        lat_u8.push_back(std::chrono::duration<double, std::micro>(s1 - s0).count());
-    }
-    double u8_mean = std::accumulate(lat_u8.begin(), lat_u8.end(), 0.0) / N_SCALAR;
-    double u8_p50 = median(lat_u8);
-
-    // 2. 32-lane AVX2 latency (inference_avx2_32)
-    const int N_AVX = 40;
-    std::vector<double> lat_avx;
-    lat_avx.reserve(N_AVX);
-    for (int i = 0; i < 5; ++i) st.inference_avx2_32(in_32.data(), out_32.data());
-    for (int i = 0; i < N_AVX; ++i) {
-        auto s0 = std::chrono::steady_clock::now();
-        st.inference_avx2_32(in_32.data(), out_32.data());
-        auto s1 = std::chrono::steady_clock::now();
-        lat_avx.push_back(std::chrono::duration<double, std::micro>(s1 - s0).count());
-    }
-    double ax_mean = std::accumulate(lat_avx.begin(), lat_avx.end(), 0.0) / N_AVX;
-    double ax_p50 = median(lat_avx);
-
-    // 3. Batch-32 row-major (inference_batch_avx2)
-    std::vector<uint8_t> out_row(B * nOut, 0);
+    // 2. Batch-32 row-major: inference_batch(..., 32, ...)
+    const int N_BATCH = 40;
     std::vector<double> lat_batch;
-    lat_batch.reserve(N_AVX);
-    for (int i = 0; i < 5; ++i) st.inference_batch_avx2(in_row.data(), B, out_row.data());
-    for (int i = 0; i < N_AVX; ++i) {
+    lat_batch.reserve(N_BATCH);
+    for (int i = 0; i < 5; ++i) st.inference_batch(in_row.data(), B, out_row.data());
+    for (int i = 0; i < N_BATCH; ++i) {
         auto s0 = std::chrono::steady_clock::now();
-        st.inference_batch_avx2(in_row.data(), B, out_row.data());
+        st.inference_batch(in_row.data(), B, out_row.data());
         auto s1 = std::chrono::steady_clock::now();
         lat_batch.push_back(std::chrono::duration<double, std::micro>(s1 - s0).count());
     }
-    double ba_mean = std::accumulate(lat_batch.begin(), lat_batch.end(), 0.0) / N_AVX;
+    double ba_mean = std::accumulate(lat_batch.begin(), lat_batch.end(), 0.0) / N_BATCH;
     double ba_p50 = median(lat_batch);
 
     std::cout << std::fixed << std::setprecision(1);
-    std::cout << "  [1-sample inference()]      mean=" << sc_mean << " us (" << sc_mean / 1000.0 << " ms) | p50=" << sc_p50 << " us\n";
-    std::cout << "  [1-sample inference_u8()]   mean=" << u8_mean << " us (" << u8_mean / 1000.0 << " ms) | p50=" << u8_p50 << " us\n";
-    std::cout << "  [32-lane inference_avx2_32] mean=" << ax_mean << " us (" << ax_mean / 32.0 << " us/rec) | p50=" << ax_p50 << " us\n";
-    std::cout << "  [32-row  inference_batch]   mean=" << ba_mean << " us (" << ba_mean / 32.0 << " us/rec) | p50=" << ba_p50 << " us\n";
+    std::cout << "  [1-sample inference_batch]  mean=" << single_mean << " us (" << single_mean / 1000.0 << " ms) | p50=" << single_p50 << " us\n";
+    std::cout << "  [32-row   inference_batch]  mean=" << ba_mean << " us (" << ba_mean / 32.0 << " us/rec) | p50=" << ba_p50 << " us\n";
     return mismatches ? 1 : 0;
 }

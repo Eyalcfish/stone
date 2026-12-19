@@ -253,24 +253,21 @@ void Stone::buildFlatIR() {
 
 	// Preallocate zero-malloc inference buffers
 	this->wireBuf.assign(this->maxLiveSlots, 0);
-	this->outU8Buf.assign(nOut, 0);
 #if defined(__AVX2__)
 	this->avxWireBuf.resize(this->maxLiveSlots);
-#endif
 	this->batchIn32.assign(static_cast<size_t>(nIn) * 32, 0);
 	this->batchOut32.assign(static_cast<size_t>(nOut) * 32, 0);
+#endif
 }
 
-void Stone::inference_u8(const uint8_t* inputs_u8, uint8_t* outputs_u8) {
+void Stone::eval_scalar(const uint8_t* inputs, uint8_t* outputs) {
 	const uint32_t nIn = this->stbHeader.amountOfInputs;
 	const uint32_t nOut = this->stbHeader.amountOfOutputs;
 	const uint8_t K = this->stbHeader.LUTK;
 
 	uint8_t* __restrict w = this->wireBuf.data();
-	if (inputs_u8 != w) {
-		for (uint32_t i = 0; i < nIn; ++i) {
-			w[i] = inputs_u8[i] & 1U;
-		}
+	for (uint32_t i = 0; i < nIn; ++i) {
+		w[i] = inputs[i] & 1U;
 	}
 	w[nIn] = 0;
 	w[nIn + 1] = 1;
@@ -368,34 +365,17 @@ void Stone::inference_u8(const uint8_t* inputs_u8, uint8_t* outputs_u8) {
 	}
 
 	for (uint32_t o = 0; o < nOut; ++o) {
-		outputs_u8[o] = w[this->outputSlots[o]];
+		outputs[o] = w[this->outputSlots[o]];
 	}
 }
 
-std::vector<bool> Stone::inference(std::vector<bool> &input) {
-	const uint32_t nIn = this->stbHeader.amountOfInputs;
-	const uint32_t nOut = this->stbHeader.amountOfOutputs;
-
-	uint8_t* __restrict w = this->wireBuf.data();
-	for (uint32_t i = 0; i < nIn; ++i) {
-		w[i] = input[i] ? 1 : 0;
-	}
-	this->inference_u8(w, this->outU8Buf.data());
-
-	std::vector<bool> output(nOut);
-	for (uint32_t o = 0; o < nOut; ++o) {
-		output[o] = (this->outU8Buf[o] != 0);
-	}
-	return output;
-}
-
-void Stone::inference_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32) {
 #if defined(__AVX2__)
+void Stone::eval_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32) {
 	const uint32_t nIn = this->stbHeader.amountOfInputs;
 	const uint32_t nOut = this->stbHeader.amountOfOutputs;
 	const uint8_t K = this->stbHeader.LUTK;
 
-	__m256i* __restrict w = this->avxWireBuf.data();
+	__m256i* __restrict w = reinterpret_cast<__m256i*>(this->avxWireBuf.data());
 
 	const __m256i ones = _mm256_set1_epi8(1);
 	const __m256i bit_lut = _mm256_setr_epi8(
@@ -471,31 +451,20 @@ void Stone::inference_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32) {
 	for (uint32_t o = 0; o < nOut; ++o) {
 		_mm256_storeu_si256(reinterpret_cast<__m256i*>(outputs_32 + static_cast<size_t>(o) * 32), w[this->outputSlots[o]]);
 	}
-#else
-	const uint32_t nIn = this->stbHeader.amountOfInputs;
-	const uint32_t nOut = this->stbHeader.amountOfOutputs;
-	std::vector<uint8_t> in_u(nIn), out_u(nOut);
-	for (uint32_t lane = 0; lane < 32; ++lane) {
-		for (uint32_t i = 0; i < nIn; ++i) {
-			in_u[i] = inputs_32[static_cast<size_t>(i) * 32 + lane] & 1U;
-		}
-		this->inference_u8(in_u.data(), out_u.data());
-		for (uint32_t o = 0; o < nOut; ++o) {
-			outputs_32[static_cast<size_t>(o) * 32 + lane] = out_u[o];
-		}
-	}
-#endif
 }
+#endif
 
-void Stone::inference_batch_avx2(const uint8_t* inputs_row_major, size_t n_samples, uint8_t* outputs_row_major) {
+void Stone::inference_batch(const uint8_t* inputs_row_major, size_t n_samples, uint8_t* outputs_row_major) {
 	if (n_samples == 0) return;
 	if (n_samples == 1) {
-		this->inference_u8(inputs_row_major, outputs_row_major);
+		this->eval_scalar(inputs_row_major, outputs_row_major);
 		return;
 	}
 
 	const uint32_t nIn = this->stbHeader.amountOfInputs;
 	const uint32_t nOut = this->stbHeader.amountOfOutputs;
+
+#if defined(__AVX2__)
 	uint8_t* __restrict in32 = this->batchIn32.data();
 	uint8_t* __restrict out32 = this->batchOut32.data();
 
@@ -510,7 +479,7 @@ void Stone::inference_batch_avx2(const uint8_t* inputs_row_major, size_t n_sampl
 				in32[static_cast<size_t>(i) * 32 + lane] = row[i] & 1U;
 			}
 		}
-		this->inference_avx2_32(in32, out32);
+		this->eval_avx2_32(in32, out32);
 		for (size_t lane = 0; lane < cnt; ++lane) {
 			uint8_t* out_row = outputs_row_major + (s0 + lane) * nOut;
 			for (uint32_t o = 0; o < nOut; ++o) {
@@ -518,4 +487,12 @@ void Stone::inference_batch_avx2(const uint8_t* inputs_row_major, size_t n_sampl
 			}
 		}
 	}
+#else
+	for (size_t s = 0; s < n_samples; ++s) {
+		this->eval_scalar(
+			inputs_row_major + s * nIn,
+			outputs_row_major + s * nOut
+		);
+	}
+#endif
 }

@@ -196,14 +196,16 @@ int main() {
 		StoneNoCache stoneNoCache(path);
 
 		std::vector<bool> input = {true, false};
+		std::vector<uint8_t> inRow = {1, 0};
+		std::vector<uint8_t> outRow(1, 0);
 
-		stoneCached.inference(input);
+		stoneCached.inference_batch(inRow.data(), 1, outRow.data());
 		if (depth <= 24) stoneNoCache.inference(input);
 
 		int iters = (depth <= 20) ? 10000 : 1000;
 		auto t0 = std::chrono::high_resolution_clock::now();
 		for (int i = 0; i < iters; ++i) {
-			stoneCached.inference(input);
+			stoneCached.inference_batch(inRow.data(), 1, outRow.data());
 		}
 		auto t1 = std::chrono::high_resolution_clock::now();
 		double cachedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count() / (double)iters;
@@ -253,6 +255,8 @@ int main() {
 		StoneNoCache stoneNoCache(path);
 
 		std::vector<bool> inBits(2 * bits, true);
+		std::vector<uint8_t> inRow(2 * bits, 1);
+		std::vector<uint8_t> outRow(bits + 1, 0);
 
 		int ncIters = 2000;
 		auto nc0 = std::chrono::high_resolution_clock::now();
@@ -265,7 +269,7 @@ int main() {
 		int cIters = 5000;
 		auto c0 = std::chrono::high_resolution_clock::now();
 		for (int i = 0; i < cIters; ++i) {
-			stoneCached.inference(inBits);
+			stoneCached.inference_batch(inRow.data(), 1, outRow.data());
 		}
 		auto c1 = std::chrono::high_resolution_clock::now();
 		double cNs = std::chrono::duration_cast<std::chrono::nanoseconds>(c1 - c0).count() / (double)cIters;
@@ -300,6 +304,8 @@ int main() {
 		StoneNoCache stoneNoCache(path);
 
 		std::vector<bool> input = {true, true};
+		std::vector<uint8_t> inRow = {1, 1};
+		std::vector<uint8_t> outRow(1, 0);
 
 		int iters = 2000;
 		auto nc0 = std::chrono::high_resolution_clock::now();
@@ -311,7 +317,7 @@ int main() {
 
 		auto c0 = std::chrono::high_resolution_clock::now();
 		for (int i = 0; i < iters; ++i) {
-			stoneCached.inference(input);
+			stoneCached.inference_batch(inRow.data(), 1, outRow.data());
 		}
 		auto c1 = std::chrono::high_resolution_clock::now();
 		double cNs = std::chrono::duration_cast<std::chrono::nanoseconds>(c1 - c0).count() / (double)iters;
@@ -344,12 +350,13 @@ int main() {
 		TempFileRemover remover(path);
 
 		Stone stone(path);
-		std::vector<bool> inBits(inputs, true);
+		std::vector<uint8_t> inRow(inputs, 1);
+		std::vector<uint8_t> outRow(outputs, 0);
 
 		int iters = (gates <= 2500) ? 1000 : 200;
 		auto t0 = std::chrono::high_resolution_clock::now();
 		for (int i = 0; i < iters; ++i) {
-			stone.inference(inBits);
+			stone.inference_batch(inRow.data(), 1, outRow.data());
 		}
 		auto t1 = std::chrono::high_resolution_clock::now();
 		double latencyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count() / (double)iters;

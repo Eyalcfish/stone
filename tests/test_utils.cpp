@@ -122,3 +122,74 @@ TEST_CASE("Utils_CalcTT_6Input_Full64Bit") {
 	ASSERT_EQ(calcTT(1, tt_edge), false);
 	ASSERT_EQ(calcTT(62, tt_edge), false);
 }
+
+#if defined(__AVX2__)
+TEST_CASE("Utils_CalcTT6_AVX2_32_All64Combinations") {
+	const uint64_t test_tts[] = {
+		0x0000000000000000ULL,
+		0xFFFFFFFFFFFFFFFFULL,
+		0xA5A5A5A55A5A5A5AULL,
+		0xDEADBEEFCAFEBABEULL,
+		(1ULL << 0) | (1ULL << 63)
+	};
+
+	for (uint64_t tt : test_tts) {
+		// Two passes of 32 lanes cover all 64 6-bit input combinations [0..63]
+		for (int half = 0; half < 2; ++half) {
+			alignas(32) uint8_t lanes[6][32];
+			for (int l = 0; l < 32; ++l) {
+				uint8_t idx = static_cast<uint8_t>(half * 32 + l);
+				for (int b = 0; b < 6; ++b) {
+					lanes[b][l] = static_cast<uint8_t>((idx >> b) & 1U);
+				}
+			}
+
+			__m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[0]));
+			__m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[1]));
+			__m256i v2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[2]));
+			__m256i v3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[3]));
+			__m256i v4 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[4]));
+			__m256i v5 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[5]));
+
+			__m256i res = calcTT6_avx2_32(v0, v1, v2, v3, v4, v5, tt);
+			alignas(32) uint8_t out[32];
+			_mm256_storeu_si256(reinterpret_cast<__m256i*>(out), res);
+
+			for (int l = 0; l < 32; ++l) {
+				uint8_t idx = static_cast<uint8_t>(half * 32 + l);
+				uint8_t expected = calcTT(idx, tt) ? 1 : 0;
+				ASSERT_EQ(out[l], expected);
+			}
+		}
+	}
+}
+
+TEST_CASE("Utils_CalcTTK_AVX2_32_VariableK") {
+	const uint64_t tt = 0xF0E1D2C3B4A59687ULL;
+	for (uint8_t k = 1; k <= 6; ++k) {
+		const uint8_t mask = static_cast<uint8_t>((1U << k) - 1U);
+		alignas(32) uint8_t lanes[6][32];
+		for (int l = 0; l < 32; ++l) {
+			uint8_t idx = static_cast<uint8_t>((l * 7 + k) & mask);
+			for (int b = 0; b < 6; ++b) {
+				lanes[b][l] = (b < k) ? static_cast<uint8_t>((idx >> b) & 1U) : 0;
+			}
+		}
+
+		__m256i vals[6];
+		for (int b = 0; b < 6; ++b) {
+			vals[b] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lanes[b]));
+		}
+
+		__m256i res = calcTTK_avx2_32(vals, k, tt);
+		alignas(32) uint8_t out[32];
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(out), res);
+
+		for (int l = 0; l < 32; ++l) {
+			uint8_t idx = static_cast<uint8_t>((l * 7 + k) & mask);
+			uint8_t expected = calcTT(idx, tt) ? 1 : 0;
+			ASSERT_EQ(out[l], expected);
+		}
+	}
+}
+#endif

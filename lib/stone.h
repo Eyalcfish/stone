@@ -1,9 +1,10 @@
 #pragma once
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
+#include <string>
 #include <unordered_map>
 #include <vector>
-#include <cstdint>
-#include <immintrin.h>
 
 typedef struct StbHeader { // This struct must be 16 bytes packed(4,4,4,4)
     uint32_t amountOfInputs;
@@ -32,7 +33,16 @@ struct alignas(8) FastGate6U32 {
     uint32_t out;
 };
 
+// ABI-stable 32-byte aligned wire storage (identical layout with or without __AVX2__).
+struct alignas(32) SimdWire {
+    uint8_t bytes[32];
+};
+
+struct StoneTestAccess;
+
 class Stone {
+    friend struct StoneTestAccess;
+
     private:
         // Legacy/generic K!=6 flat IR (still zero-branch!)
         std::vector<uint64_t> flatTT;
@@ -47,17 +57,21 @@ class Stone {
         bool useU16Slots{false};
 
         // Preallocated zero-malloc execution buffers (L1-resident for scalar, L2-resident for AVX2)
+        // Kept unconditional so sizeof(Stone) and member offsets are invariant across __AVX2__ builds.
         std::vector<uint8_t> wireBuf;
-        std::vector<uint8_t> outU8Buf;
-#if defined(__AVX2__)
-        std::vector<__m256i> avxWireBuf;
-#endif
+        std::vector<SimdWire> avxWireBuf;
         std::vector<uint8_t> batchIn32;
         std::vector<uint8_t> batchOut32;
 
         // Constructor-only DFS scratch
         std::vector<uint32_t> nodeToWire;
         void buildFlatIR();
+
+        // Internal backend kernels (dispatched by inference_batch)
+        void eval_scalar(const uint8_t* inputs, uint8_t* outputs);
+#if defined(__AVX2__)
+        void eval_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32);
+#endif
 
     public:
         Pebble* inputs;
@@ -73,21 +87,10 @@ class Stone {
         Stone(const std::string& path);
         ~Stone();
 
-        // Single-sample inference (std::vector<bool> API)
-        std::vector<bool> inference(std::vector<bool> &input);
-
-        // Zero-allocation single-sample inference (0/1 uint8_t arrays)
-        void inference_u8(const uint8_t* inputs_u8, uint8_t* outputs_u8);
-
-        // AVX2 32-lane parallel inference:
-        // inputs_32:  [amountOfInputs * 32] bytes (0x00 or 0x01 per lane)
-        // outputs_32: [amountOfOutputs * 32] bytes (0x00 or 0x01 per lane)
-        void inference_avx2_32(const uint8_t* inputs_32, uint8_t* outputs_32);
-
-        // Arbitrary-batch AVX2 inference (n_samples parallel evaluations):
+        // Arbitrary-batch inference (dispatches to best compile-time backend: AVX2 or scalar):
         // inputs_row_major:  [n_samples * amountOfInputs] bytes (0 or 1)
         // outputs_row_major: [n_samples * amountOfOutputs] bytes (0 or 1)
-        void inference_batch_avx2(const uint8_t* inputs_row_major, size_t n_samples, uint8_t* outputs_row_major);
+        void inference_batch(const uint8_t* inputs_row_major, size_t n_samples, uint8_t* outputs_row_major);
 
         // Diagnostics for benchmarking / cache-footprint inspection
         uint32_t active_gate_count() const;

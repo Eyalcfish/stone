@@ -4,15 +4,24 @@ project(stone VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(STONE_ENABLE_AVX2 "Enable AVX2/BMI2 SIMD flags when building Stone" OFF)
+
 if(MSVC)
-	add_compile_options(/W4 /O2 /arch:AVX2)
+	add_compile_options(/W4 /O2)
+	if(STONE_ENABLE_AVX2)
+		add_compile_options(/arch:AVX2)
+	endif()
 else()
-	add_compile_options(-Wall -Wextra -Wno-ignored-attributes -O3 -mavx2 -mbmi2)
+	add_compile_options(-Wall -Wextra -Wno-ignored-attributes -O3)
+	if(STONE_ENABLE_AVX2)
+		add_compile_options(-mavx2 -mbmi2)
+	endif()
 endif()
 
 # Core Library
 add_library(stone_lib STATIC
 	lib/stone.cpp
+	lib/stone_c_api.cpp
 	lib/stone.h
 	lib/utils.h
 )

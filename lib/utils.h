@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
+#if defined(__AVX2__)
 #include <immintrin.h>
+#endif
 
 static inline bool calcTT(uint8_t input, uint64_t tt) {
     return (tt >> input) & 1ULL;
